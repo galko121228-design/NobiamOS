@@ -1,0 +1,293 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:paddingHorizontal="32px"
+    android:paddingTop="118px"
+    android:paddingBottom="136px">
+
+    <!-- Home hero: free-standing typography and launch actions, as in the selected mockup. -->
+    <LinearLayout
+        android:id="@+id/main_card"
+        android:layout_width="700px"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:layout_marginBottom="48px"
+        android:orientation="vertical"
+        android:paddingHorizontal="8px">
+
+        <TextView
+            android:id="@+id/home_edition_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
+            android:text="@string/hub_edition"
+            android:textColor="#DCE8F1"
+            android:textSize="27px" />
+
+        <FrameLayout
+            android:id="@+id/select_version_button"
+            android:layout_width="wrap_content"
+            android:layout_height="108px"
+            android:layout_marginTop="25px">
+
+            <TextView
+                android:id="@+id/text_minecraft_version"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_marginTop="-20px"
+                android:fontFamily="@font/hub_display"
+                android:includeFontPadding="false"
+                android:text=""
+                android:textColor="#FFFFFF"
+                android:textSize="128px" />
+        </FrameLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16px"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <View
+                android:layout_width="16px"
+                android:layout_height="16px"
+                android:layout_marginEnd="12px"
+                android:background="@drawable/bg_dot_accent" />
+
+            <TextView
+                android:id="@+id/hero_instance_ready_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:text=""
+                android:textColor="#DDE8F1"
+                android:textSize="27px" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="23px"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <FrameLayout
+                android:layout_width="0px"
+                android:layout_height="111px"
+                android:layout_weight="1">
+
+                <Button
+                    android:id="@+id/launch_button"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/hub_green"
+                    android:drawablePadding="14px"
+                    android:drawableStart="@drawable/ic_hero_play_dark"
+                    android:fontFamily="@font/hub_display"
+                    android:gravity="center"
+                    android:includeFontPadding="false"
+                    android:minWidth="0px"
+                    android:paddingHorizontal="38px"
+                    android:text="@string/hub_play"
+                    android:textAllCaps="false"
+                    android:textColor="#10220E"
+                    android:textSize="44px"
+                    app:backgroundTint="@null" />
+
+                <ProgressBar
+                    android:id="@+id/progress_loader"
+                    android:layout_width="46px"
+                    android:layout_height="46px"
+                    android:layout_gravity="center"
+                    android:visibility="gone" />
+            </FrameLayout>
+
+            <LinearLayout
+                android:id="@+id/misc_quick_launch_row"
+                android:layout_width="wrap_content"
+                android:layout_height="111px"
+                android:layout_marginStart="22px"
+                android:background="@drawable/hub_outline"
+                android:gravity="center"
+                android:orientation="horizontal"
+                android:paddingHorizontal="28px">
+
+                <ImageView
+                    android:layout_width="27px"
+                    android:layout_height="36px"
+                    android:layout_marginEnd="10px"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_home_bolt" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/hub_quick"
+                    android:textColor="#FFFFFF"
+                    android:textSize="27px" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Library card on the right; rows remain wired to the existing content manager. -->
+    <view
+        android:id="@+id/library_card"
+        class="org.levimc.launcher.ui.views.HubScene$Glass"
+        android:layout_width="350px"
+        android:layout_height="222px"
+        android:layout_gravity="bottom|end"
+        android:orientation="vertical"
+        android:paddingHorizontal="20px"
+        android:paddingTop="15px"
+        android:paddingBottom="9px">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="35px"
+            android:gravity="center_vertical"
+            android:paddingStart="10px"
+            android:text="@string/hub_library"
+            android:textColor="#DCE8F1"
+            android:textSize="25px" />
+
+        <LinearLayout
+            android:id="@+id/content_worlds_row"
+            android:layout_width="match_parent"
+            android:layout_height="52px"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16px">
+
+            <ImageView
+                android:id="@+id/content_worlds_icon"
+                android:layout_width="28px"
+                android:layout_height="28px"
+                android:contentDescription="@null" />
+
+            <TextView
+                android:layout_width="0px"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12px"
+                android:layout_weight="1"
+                android:text="@string/hub_worlds"
+                android:textColor="#FFFFFF"
+                android:textSize="27px" />
+
+            <TextView
+                android:id="@+id/content_worlds_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="@font/hub_display"
+                android:includeFontPadding="false"
+                android:text="0"
+                android:textColor="#FFFFFF"
+                android:textSize="30px" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1px"
+            android:layout_marginHorizontal="8px"
+            android:background="#267FA4C2" />
+
+        <LinearLayout
+            android:id="@+id/content_resource_packs_row"
+            android:layout_width="match_parent"
+            android:layout_height="52px"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16px">
+
+            <ImageView
+                android:id="@+id/content_resource_packs_icon"
+                android:layout_width="28px"
+                android:layout_height="28px"
+                android:contentDescription="@null" />
+
+            <TextView
+                android:layout_width="0px"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12px"
+                android:layout_weight="1"
+                android:text="@string/hub_rp"
+                android:textColor="#FFFFFF"
+                android:textSize="27px" />
+
+            <TextView
+                android:id="@+id/content_resource_packs_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="@font/hub_display"
+                android:includeFontPadding="false"
+                android:text="0"
+                android:textColor="#FFFFFF"
+                android:textSize="30px" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1px"
+            android:layout_marginHorizontal="8px"
+            android:background="#267FA4C2" />
+
+        <LinearLayout
+            android:id="@+id/content_behavior_packs_row"
+            android:layout_width="match_parent"
+            android:layout_height="52px"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16px">
+
+            <ImageView
+                android:id="@+id/content_behavior_packs_icon"
+                android:layout_width="28px"
+                android:layout_height="28px"
+                android:contentDescription="@null" />
+
+            <TextView
+                android:layout_width="0px"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12px"
+                android:layout_weight="1"
+                android:text="@string/hub_bp"
+                android:textColor="#FFFFFF"
+                android:textSize="27px" />
+
+            <TextView
+                android:id="@+id/content_behavior_packs_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="@font/hub_display"
+                android:includeFontPadding="false"
+                android:text="0"
+                android:textColor="#FFFFFF"
+                android:textSize="30px" />
+        </LinearLayout>
+    </view>
+
+    <!-- Kept as invisible anchors for existing launcher actions and compatibility. -->
+    <TextView
+        android:id="@+id/btn_change_bg"
+        android:layout_width="0px"
+        android:layout_height="0px"
+        android:visibility="gone" />
+    <TextView
+        android:id="@+id/tip_text"
+        android:layout_width="0px"
+        android:layout_height="0px"
+        android:visibility="gone" />
+    <ImageView
+        android:id="@+id/instance_chevron"
+        android:layout_width="0px"
+        android:layout_height="0px"
+        android:visibility="gone" />
+    <LinearLayout
+        android:id="@+id/misc_accounts_row"
+        android:layout_width="0px"
+        android:layout_height="0px"
+        android:visibility="gone" />
+</FrameLayout>

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/mod_pill"
+    android:layout_width="match_parent"
+    android:layout_height="44dp"
+    android:layout_margin="3dp"
+    android:background="@drawable/bg_hud_pill_idle"
+    android:defaultFocusHighlightEnabled="false"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="11dp"
+    android:paddingEnd="4dp">
+
+    <ImageView
+        android:id="@+id/mod_card_icon"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:scaleType="fitCenter" />
+
+    <TextView
+        android:id="@+id/mod_card_name"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="9dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="@color/overlay_text"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <ImageButton
+        android:id="@+id/mod_card_favorite"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:defaultFocusHighlightEnabled="false"
+        android:padding="8dp"
+        android:src="@drawable/ic_star" />
+</LinearLayout>

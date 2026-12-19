@@ -1,0 +1,13 @@
+Nobiam Hub
+Derivative work of LeviLaunchroid (https://github.com/LiteLDev/LeviLaunchroid),
+developed by the LeviMC / LiteLDev team and contributors and licensed under the
+Apache License, Version 2.0 (see LICENSE).
+
+Nobiam Hub modifies the original work, including the user interface, navigation,
+theming, localisation and launcher flows. The original copyright, patent,
+trademark and attribution notices are retained. The Java package and application
+id (org.levimc.launcher) are intentionally unchanged to keep native (JNI) symbol
+names, saved data and updates compatible.
+
+Third-party components keep their own licences: minecraft-msftauth (see
+minecraft-msftauth/LICENSE) and the other bundled libraries and submodules.

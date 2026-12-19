@@ -1,0 +1,48 @@
+/* Nobiam: restyle the real Microsoft sign-in page to match the v32 mockup.
+   CSS only: nothing here reads or changes what the person types. */
+html, body {
+  background: #F3F6F9 !important;
+  background-image: none !important;
+  margin: 0 !important;
+}
+/* Microsoft's own wallpaper and tinted cover behind the card */
+#lightbox-cover, .lightbox-cover, #backgroundImage, .backgroundImage,
+#background-image, .background-image-holder, #backgroundImageDiv,
+.background-logo-holder, #lightboxBackgroundContainer > div:not(.outer):not(.template-section) {
+  background: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+}
+#lightboxTemplateContainer, #lightboxBackgroundContainer, .login-paginated-page, .outer, .middle {
+  background: transparent !important;
+  background-image: none !important;
+}
+/* The sign-in card: white, rounded, soft shadow, centred */
+.ext-sign-in-box, .sign-in-box, .middle .inner, div[data-bind*="sign-in-box"] {
+  background: #FFFFFF !important;
+  border-radius: 24px !important;
+  box-shadow: 0 8px 28px rgba(20, 40, 70, 0.12) !important;
+  max-width: 440px !important;
+  width: calc(100% - 48px) !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+  box-sizing: border-box !important;
+  padding: 40px 40px 36px !important;
+  overflow: hidden !important;
+}
+/* Hide the dark "Microsoft" footer strip and the banner above the card, if any */
+#footer, .footerNode, #idFooter { background: transparent !important; box-shadow: none !important; }
+/* Underlined input and the blue "Next" button, as in the mockup */
+input[type="email"], input[type="text"], input[type="password"], input[type="tel"] {
+  background: transparent !important;
+  border-radius: 0 !important;
+}
+#idSIButton9, input[type="submit"].button-primary, .button.button-primary {
+  background-color: #0067B8 !important;
+  border-color: #0067B8 !important;
+  color: #FFFFFF !important;
+  border-radius: 0 !important;
+  min-width: 108px !important;
+}
+/* Keep scrolling inside the frame, never sideways */
+html, body { overflow-x: hidden !important; }

@@ -1,0 +1,175 @@
+name: Android CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: "recursive"
+
+      # The native build (CMake) needs both submodules. An empty folder means the checkout
+      # failed to fetch the pinned commit (or the code was downloaded as a ZIP, which has no submodules).
+      - name: Verify native submodules
+        run: |
+          git submodule status --recursive
+          ok=1
+          for f in \
+            app/src/main/cpp/preloader/CMakeLists.txt \
+            app/src/main/cpp/libHttpClient/Build/libHttpClient.Android/CMakeLists.txt; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing $f - submodule is empty or its pinned commit is unreachable."
+              ok=0
+            fi
+          done
+          [ "$ok" = "1" ]
+
+      - name: Apply version-aware Preloader runtime patch
+        run: |
+          runtime_dir="app/src/main/cpp/preloader/src/pl/runtime"
+          if [ ! -d "$runtime_dir" ]; then
+            echo "::error::Preloader runtime source directory is missing: $runtime_dir"
+            exit 1
+          fi
+          for file in GameHookRules.h GameHookRules.cpp GameHooks.h GameHooks.cpp InputBridge.h InputBridge.cpp InputJni.cpp; do
+            source_file="preloader_patch_pl_runtime/$file"
+            if [ ! -f "$source_file" ]; then
+              echo "::error::Required runtime patch file is missing: $source_file"
+              exit 1
+            fi
+            cp "$source_file" "$runtime_dir/$file"
+          done
+          echo "Applied version-aware runtime hook sources to Preloader"
+
+      - name: Provide google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          mkdir -p app
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Using google-services.json from the GOOGLE_SERVICES_JSON secret"
+          else
+            echo "GOOGLE_SERVICES_JSON secret not set - using placeholder (Crashlytics upload is disabled automatically)"
+            cat > app/google-services.json <<'JSON'
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "ci-placeholder",
+              "storage_bucket": "ci-placeholder.appspot.com"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000000000",
+                  "android_client_info": {
+                    "package_name": "org.levimc.launcher"
+                  }
+                },
+                "oauth_client": [],
+                "api_key": [
+                  {
+                    "current_key": "AIzaSyCIOnlyPlaceholderKey"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": []
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          JSON
+          fi
+
+      - name: Setup Java JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: temurin
+
+      # The action's default is "tools platform-tools". Google no longer serves the legacy "tools"
+      # package, so sdkmanager fails with "Failed to find package 'tools'" (exit code 1).
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
+
+      # Licenses are already accepted by setup-android (accept-android-sdk-licenses defaults to true).
+      # Versions match app/build.gradle: compileSdk 36, ndkVersion 28.2.13676358 (= NDK r28c), CMake 3.22.1.
+      - name: Install SDK, build-tools, NDK and CMake
+        run: |
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant Execute Permission to gradlew
+        run: chmod +x ./gradlew
+
+      # Optional: real release signing. Without these secrets the release APK is signed with the debug key.
+      - name: Prepare release keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "RELEASE_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "Release keystore prepared"
+          else
+            echo "RELEASE_KEYSTORE_BASE64 secret not set - release APK will be signed with the debug key"
+          fi
+
+      - name: Build Release APK
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease --stacktrace
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nobiam-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      # Runs after the APK is uploaded, so a failing test does not leave you without a build.
+      - name: Run unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest --stacktrace
+
+      - name: Upload build reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            **/build/reports/**
+            **/build/test-results/**
+            app/.cxx/**/*.log
+          if-no-files-found: ignore

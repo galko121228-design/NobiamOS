@@ -1,0 +1,94 @@
+package org.levimc.launcher.core.minecraft;
+
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+public class MinecraftVersionCompatibilityTest {
+    @Test
+    public void acceptsSupportedLegacyVersionRange() {
+        assertFalse(MinecraftVersionCompatibility.isSupportedVersion("1.21.0.3"));
+        assertFalse(MinecraftVersionCompatibility.isSupportedVersion("1.21.79"));
+        assertTrue(MinecraftVersionCompatibility.isSupportedVersion("1.21.80"));
+        assertTrue(MinecraftVersionCompatibility.isSupportedVersion("1.21.132.3"));
+        assertTrue(MinecraftVersionCompatibility.isSupportedVersion("1.26.0"));
+        assertTrue(MinecraftVersionCompatibility.isSupportedVersion("1.26.52.3"));
+    }
+
+    @Test
+    public void acceptsNewBedrockVersionNumbering() {
+        assertTrue(MinecraftVersionCompatibility.isSupportedVersion("26.0"));
+        assertTrue(MinecraftVersionCompatibility.isSupportedVersion("26.60.6"));
+        assertEquals(0, MinecraftVersionCompatibility.compareVersions("26.60.6", "1.26.60.6"));
+    }
+
+    @Test
+    public void rejectsRecognizedVersionsOutsideSupportedRange() {
+        assertFalse(MinecraftVersionCompatibility.isSupportedVersion("1.20.81"));
+        assertFalse(MinecraftVersionCompatibility.isSupportedVersion("1.27.0"));
+        assertFalse(MinecraftVersionCompatibility.isSupportedVersion("27.0"));
+    }
+
+    @Test
+    public void comparesBetaVersionsNumerically() {
+        assertTrue(MinecraftVersionCompatibility.isAtLeast("1.21.110.22-beta", "1.21.110"));
+        assertTrue(MinecraftVersionCompatibility.isAtLeast("26.0.0", "1.21.130"));
+        assertFalse(MinecraftVersionCompatibility.isAtLeast("1.21.100", "1.21.110"));
+    }
+
+    @Test
+    public void cameraVtableProfileIsLimitedToKnownSeries() {
+        assertTrue(MinecraftVersionCompatibility.hasCameraApiVtableProfile("1.26.52.3"));
+        assertTrue(MinecraftVersionCompatibility.hasCameraApiVtableProfile("26.52.3"));
+        assertFalse(MinecraftVersionCompatibility.hasCameraApiVtableProfile("1.26.50.5"));
+        assertFalse(MinecraftVersionCompatibility.hasCameraApiVtableProfile("1.26.52.100"));
+        assertFalse(MinecraftVersionCompatibility.hasCameraApiVtableProfile("1.21.132.3"));
+    }
+
+    @Test
+    public void menuHookProfilesStartAtKnownVersionLine() {
+        assertTrue(MinecraftVersionCompatibility.hasPreloaderMenuHookProfile("1.26.30.5"));
+        assertTrue(MinecraftVersionCompatibility.hasPreloaderMenuHookProfile("26.60.6"));
+        assertTrue(MinecraftVersionCompatibility.hasPreloaderMenuHookProfile("26.63.0"));
+        assertTrue(MinecraftVersionCompatibility.hasPreloaderMenuHookProfile("1.26.61.1"));
+        assertFalse(MinecraftVersionCompatibility.hasPreloaderMenuHookProfile("1.26.20.5"));
+        assertFalse(MinecraftVersionCompatibility.hasPreloaderMenuHookProfile("1.21.132.3"));
+    }
+
+    @Test
+    public void nativeHudProfilesAreLimitedTo12180() {
+        assertTrue(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.21.80"));
+        assertTrue(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.21.80.25"));
+        assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.21.81"));
+        assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.21.79"));
+        assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.21.80.100"));
+        assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.21.132.3"));
+        assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("unknown-build"));
+
+        assertTrue(MinecraftVersionCompatibility.hasPotionHudProfile("1.21.80"));
+        assertTrue(MinecraftVersionCompatibility.hasPotionHudProfile("1.21.80.25"));
+        assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("1.21.81"));
+        assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("1.21.79"));
+        assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("1.21.80.100"));
+        assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("1.21.132.3"));
+        assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("unknown-build"));
+
+        assertTrue(MinecraftVersionCompatibility.hasFullbrightProfile("1.21.80"));
+        assertTrue(MinecraftVersionCompatibility.hasFullbrightProfile("1.21.80.25"));
+        assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("1.21.81"));
+        assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("1.21.79"));
+        assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("1.21.80.100"));
+        assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("1.21.132.3"));
+        assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("unknown-build"));
+    }
+
+    @Test
+    public void leavesUnknownVersionStringsLaunchable() {
+        assertTrue(MinecraftVersionCompatibility.isSupportedVersion("unknown-build"));
+    }
+}

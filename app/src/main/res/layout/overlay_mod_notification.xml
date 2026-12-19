@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bottom-right toast: icon tile | name + live status | active counter, thin countdown bar along the bottom edge. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content" android:layout_height="wrap_content" android:background="@drawable/bg_hud_toast">
+
+    <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:orientation="horizontal"
+        android:paddingStart="6dp" android:paddingTop="5dp" android:paddingEnd="4dp" android:paddingBottom="7dp">
+        <FrameLayout android:id="@+id/notification_tile" android:layout_width="22dp" android:layout_height="22dp"
+            android:background="@drawable/bg_hud_icon_tile" android:padding="4dp">
+            <ImageView android:id="@+id/notification_icon" android:layout_width="match_parent" android:layout_height="match_parent"
+                android:importantForAccessibility="no" android:scaleType="fitCenter" />
+        </FrameLayout>
+        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginStart="6dp" android:layout_marginEnd="4dp" android:orientation="vertical">
+            <TextView android:id="@+id/notification_title" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:ellipsize="end" android:maxLines="1" android:maxWidth="110dp"
+                android:textColor="@color/overlay_text" android:textSize="10sp" android:textStyle="bold" />
+            <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginTop="1dp" android:gravity="center_vertical" android:orientation="horizontal">
+                <View android:id="@+id/notification_dot" android:layout_width="6dp" android:layout_height="6dp"
+                    android:background="@drawable/bg_hud_dot" />
+                <TextView android:id="@+id/notification_message" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp" android:textSize="8.5sp" android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+        <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+        <TextView android:id="@+id/notification_count" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:background="@drawable/bg_hud_chip" android:paddingStart="8dp" android:paddingTop="4dp" android:paddingEnd="8dp" android:paddingBottom="4dp"
+            android:textColor="@color/overlay_text_secondary" android:textSize="9.5sp" android:textStyle="bold" />
+    </LinearLayout>
+
+    <View android:id="@+id/notification_timer" android:layout_width="match_parent" android:layout_height="2dp"
+        android:layout_gravity="bottom" android:layout_marginStart="10dp" android:layout_marginEnd="10dp" android:layout_marginBottom="3dp"
+        android:background="@drawable/bg_hud_bar" />
+</FrameLayout>

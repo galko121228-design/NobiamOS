@@ -1,0 +1,240 @@
+package org.levimc.launcher.core.minecraft;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Central Minecraft Bedrock version handling.
+ *
+ * Bedrock used 1.21.x numbering and later moved to 26.x. Internally both are
+ * normalized to the same comparable form: 26.60.3 -> 1.26.60.3.
+ */
+public final class MinecraftVersionCompatibility {
+    private static final Pattern VERSION_PATTERN =
+            Pattern.compile("(?<!\\d)(\\d+(?:\\.\\d+){1,4})(?!\\d)");
+
+    private static volatile String currentVersion = "";
+
+    private MinecraftVersionCompatibility() {
+    }
+
+    public static void setCurrentVersion(String version) {
+        currentVersion = version == null ? "" : version.trim();
+    }
+
+    public static String getCurrentVersion() {
+        return currentVersion;
+    }
+
+    /**
+     * Unknown version strings are allowed through, matching the launcher's
+     * previous fail-open behavior. Recognized versions outside the range are
+     * rejected.
+     */
+    public static boolean isSupportedVersion(String version) {
+        int[] parts = parseNormalized(version);
+        if (parts == null || parts.length < 2) {
+            return true;
+        }
+        if (parts[0] != 1 || parts[1] < 21 || parts[1] > 26) {
+            return false;
+        }
+        // Keep the launcher's pre-existing 1.21.80 minimum: older 1.21 builds
+        // were explicitly rejected and their runtime layout is not verified here.
+        return parts[1] > 21 || compare(parts, new int[]{1, 21, 80}) >= 0;
+    }
+
+    public static boolean isAtLeast(String version, String targetVersion) {
+        int[] current = parseNormalized(version);
+        int[] target = parseNormalized(targetVersion);
+        if (current == null || target == null) {
+            return false;
+        }
+        return compare(current, target) >= 0;
+    }
+
+    public static int compareVersions(String left, String right) {
+        int[] leftParts = parseNormalized(left);
+        int[] rightParts = parseNormalized(right);
+        if (leftParts == null || rightParts == null) {
+            throw new IllegalArgumentException("Unrecognized Minecraft version");
+        }
+        return compare(leftParts, rightParts);
+    }
+
+    /**
+     * The existing CameraAPI and VanillaCameraAPI vtable-slot hooks in this
+     * project were written for the 1.26.52 family only. Do not call them on
+     * other versions until their ABI has a matching, tested profile.
+     */
+    public static boolean hasCameraApiVtableProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 26 && parts[2] == 52
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasCurrentCameraApiVtableProfile() {
+        return hasCameraApiVtableProfile(currentVersion);
+    }
+
+    /**
+     * The armor durability HUD hooks {@code HudArmorRenderer::update} (vtable slot 4) and resolves
+     * the equipment accessor by its exact byte signature. Both the slot layout and the signature
+     * were verified against 1.21.80 only, so the native module must stay off everywhere else and
+     * fail closed instead of guessing.
+     */
+    public static boolean hasArmorDurabilityProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasArmorDurabilityProfile() {
+        return hasArmorDurabilityProfile(currentVersion);
+    }
+
+    /**
+     * The potion HUD hooks {@code HudMobEffectsRenderer::render} (vtable slot 17) and reads the
+     * effect vector, effect definitions and display gate through byte-verified helper signatures.
+     * The vtable slot, helper bodies and structure offsets were verified against 1.21.80 only, so
+     * the native module must stay off everywhere else and fail closed instead of guessing.
+     */
+    public static boolean hasPotionHudProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasPotionHudProfile() {
+        return hasPotionHudProfile(currentVersion);
+    }
+
+    /**
+     * Fullbright hooks the lightmap pixel writers of the Base/Overworld/Nether/End
+     * {@code LightTextureImageBuilder} vtables and patches the 16x16 RGBA buffer at image+0x18.
+     * The vtable slots, writer signatures and buffer layout were verified against 1.21.80 only,
+     * so the native module must stay off everywhere else and fail closed instead of guessing.
+     */
+    public static boolean hasFullbrightProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasFullbrightProfile() {
+        return hasFullbrightProfile(currentVersion);
+    }
+
+    /**
+     * The nametag icon hooks {@code HudNameTagRenderer::render} (vtable slot 17) and resolves the
+     * {@code LocalPlayer} primary vtable through its RTTI typeinfo to detect the local player.
+     * The vtable slot, the render prologue and the RTTI layout were verified against 1.21.80
+     * only, so the native module must stay off everywhere else and fail closed instead of
+     * guessing.
+     */
+    public static boolean hasNametagProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasNametagProfile() {
+        return hasNametagProfile(currentVersion);
+    }
+
+    /**
+     * The tab list hooks {@code PlayerListPacket_handler} through the unique 32-byte pack19
+     * body pattern at function+0x10 and reads the packet's entry vector (stride 0x240, type
+     * byte at +0x48, UUID at entry+0x08, libc++ name string at entry+0x18). The handler
+     * prologue, packet layout and pattern were verified against 1.21.80 only, so the native
+     * module must stay off everywhere else and fail closed instead of guessing.
+     */
+    public static boolean hasTabListProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasTabListProfile() {
+        return hasTabListProfile(currentVersion);
+    }
+
+    /**
+     * The Quick Perspective button cycles the view without synthetic F5 key events (which made
+     * Android treat the device as having a hardware keyboard and broke the chat soft keyboard).
+     * It uses the shared {@code VanillaCameraAPI} perspective-getter hook; vtable slot 7 and its
+     * forwarding thunk (RVA 0x4bae508) were byte-verified against 1.21.80 only. Other builds
+     * keep the old key-event fallback.
+     */
+    public static boolean hasCameraPerspectiveProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasCameraPerspectiveProfile() {
+        return hasCameraPerspectiveProfile(currentVersion);
+    }
+
+    /**
+     * The bundled Preloader rules are ordered from newest minimum version to oldest.
+     * From 1.26.60 onward they try the 1.26.60 signature family; if a signature no
+     * longer matches, native hooks fail closed and the global Mod Menu is used.
+     */
+    public static boolean hasPreloaderMenuHookProfile(String version) {
+        return isAtLeast(version, "1.26.30.0") && isSupportedVersion(version);
+    }
+
+    private static int[] parseNormalized(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return null;
+        }
+
+        Matcher matcher = VERSION_PATTERN.matcher(value);
+        if (!matcher.find()) {
+            return null;
+        }
+
+        String[] tokens = matcher.group(1).split("\\.");
+        List<Integer> parsed = new ArrayList<>(tokens.length + 1);
+        try {
+            for (String token : tokens) {
+                parsed.add(Integer.parseInt(token));
+            }
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+
+        // Normalize the post-1.21 Bedrock version scheme: 26.60 -> 1.26.60.
+        if (!parsed.isEmpty() && parsed.get(0) == 26) {
+            parsed.add(0, 1);
+        }
+
+        int[] result = new int[parsed.size()];
+        for (int i = 0; i < parsed.size(); i++) {
+            result[i] = parsed.get(i);
+        }
+        return result;
+    }
+
+    private static int compare(int[] left, int[] right) {
+        int count = Math.max(left.length, right.length);
+        for (int i = 0; i < count; i++) {
+            int leftPart = i < left.length ? left[i] : 0;
+            int rightPart = i < right.length ? right[i] : 0;
+            if (leftPart != rightPart) {
+                return Integer.compare(leftPart, rightPart);
+            }
+        }
+        return 0;
+    }
+}

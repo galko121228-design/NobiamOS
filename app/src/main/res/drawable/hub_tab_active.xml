@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Underline of the selected content tab (v2 mockup): 4px accent line, 4px above the bottom edge of the tab. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:gravity="bottom" android:height="4px" android:bottom="4px">
+        <shape android:shape="rectangle">
+            <size android:height="4px" />
+            <solid android:color="#7BDB68" />
+            <corners android:radius="2px" />
+        </shape>
+    </item>
+</layer-list>

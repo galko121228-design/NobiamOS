@@ -1,0 +1,19 @@
+Version-aware Preloader runtime patch
+
+In a normal GitHub Actions build, the workflow applies these files automatically.
+
+For a manual build, copy these seven files:
+  GameHookRules.h
+  GameHookRules.cpp
+  GameHooks.h
+  GameHooks.cpp
+  InputBridge.h
+  InputBridge.cpp
+  InputJni.cpp
+
+to:
+  app/src/main/cpp/preloader/src/pl/runtime/
+
+Then build the Android project. The Preloader submodule must be present; it is not
+included in a source ZIP. See README.txt in this folder and the root-level
+MINECRAFT_1.21_TO_26_COMPATIBILITY.md for the version profile limits.

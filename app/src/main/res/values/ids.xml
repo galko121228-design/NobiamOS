@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Layers whose stroke is repainted with the user's accent (a GradientDrawable can't report its stroke colour). -->
+    <item name="accent_stroke_hero" type="id" />
+    <item name="accent_stroke_focus" type="id" />
+</resources>

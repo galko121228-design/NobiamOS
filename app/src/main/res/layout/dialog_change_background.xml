@@ -1,0 +1,233 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Change background" on the hub grid (1610x720, see HubStage). Every number is a pixel of the mockup. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/hub_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bgd_scrim"
+    android:clickable="true"
+    android:focusable="false">
+
+    <view
+        android:id="@+id/bgd_card"
+        class="org.levimc.launcher.ui.views.HubScene$Glass"
+        android:layout_width="820px"
+        android:layout_height="564px"
+        android:layout_gravity="center"
+        android:clickable="true"
+        android:orientation="vertical"
+        android:paddingLeft="40px"
+        android:paddingTop="38px"
+        android:paddingRight="40px"
+        android:paddingBottom="70px">
+
+        <!-- Title row: card top 78 -> close button 116..176 -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="60px">
+
+            <TextView
+                android:id="@+id/bgd_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:fontFamily="@font/hub_display"
+                android:includeFontPadding="false"
+                android:text="@string/bg_change"
+                android:textColor="#FFFFFF"
+                android:textSize="41.6px" />
+
+            <FrameLayout
+                android:id="@+id/bgd_close"
+                android:layout_width="60px"
+                android:layout_height="60px"
+                android:layout_gravity="end"
+                android:background="@drawable/bgd_close_btn"
+                android:contentDescription="@string/cancel">
+
+                <ImageView
+                    android:layout_width="32px"
+                    android:layout_height="32px"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_bgd_close" />
+            </FrameLayout>
+        </FrameLayout>
+
+        <!-- Choose photo or video: 190..286 -->
+        <LinearLayout
+            android:id="@+id/bgd_pick"
+            android:layout_width="match_parent"
+            android:layout_height="96px"
+            android:layout_marginTop="14px"
+            android:background="@drawable/bgd_row"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="18px">
+
+            <FrameLayout
+                android:layout_width="60px"
+                android:layout_height="60px"
+                android:background="@drawable/bgd_circle">
+
+                <ImageView
+                    android:layout_width="32px"
+                    android:layout_height="32px"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_bgd_image" />
+            </FrameLayout>
+
+            <TextView
+                android:layout_width="0px"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="22px"
+                android:layout_weight="1"
+                android:fontFamily="@font/misans"
+                android:includeFontPadding="false"
+                android:singleLine="true"
+                android:text="@string/bg_pick"
+                android:textColor="#FFFFFF"
+                android:textSize="28.8px" />
+
+            <ImageView
+                android:layout_width="14px"
+                android:layout_height="24px"
+                android:layout_marginRight="44px"
+                android:importantForAccessibility="no"
+                android:alpha="0.7"
+                android:src="@drawable/ic_bgd_chevron" />
+        </LinearLayout>
+
+        <!-- Restore island: 300..396 -->
+        <LinearLayout
+            android:id="@+id/bgd_restore"
+            android:layout_width="match_parent"
+            android:layout_height="96px"
+            android:layout_marginTop="14px"
+            android:background="@drawable/bgd_row"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="18px">
+
+            <FrameLayout
+                android:layout_width="60px"
+                android:layout_height="60px"
+                android:background="@drawable/bgd_circle">
+
+                <ImageView
+                    android:layout_width="32px"
+                    android:layout_height="32px"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_bgd_cube" />
+            </FrameLayout>
+
+            <TextView
+                android:layout_width="0px"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="22px"
+                android:layout_weight="1"
+                android:fontFamily="@font/misans"
+                android:includeFontPadding="false"
+                android:singleLine="true"
+                android:text="@string/bg_reset"
+                android:textColor="#FFFFFF"
+                android:textSize="28.8px" />
+
+            <ImageView
+                android:layout_width="14px"
+                android:layout_height="24px"
+                android:layout_marginRight="44px"
+                android:importantForAccessibility="no"
+                android:alpha="0.7"
+                android:src="@drawable/ic_bgd_chevron" />
+        </LinearLayout>
+
+        <!-- Dim the background -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="30px"
+            android:layout_marginLeft="12px"
+            android:layout_marginTop="31px"
+            android:fontFamily="@font/misans"
+            android:gravity="center_vertical"
+            android:includeFontPadding="false"
+            android:singleLine="true"
+            android:text="@string/bg_dim"
+            android:textColor="@color/text_secondary"
+            android:textSize="23.6px" />
+
+        <!-- 0% / 25% / 50%: track 472..572, selected pill 84px high -->
+        <LinearLayout
+            android:id="@+id/bgd_track"
+            android:layout_width="match_parent"
+            android:layout_height="100px"
+            android:layout_marginTop="15px"
+            android:background="@drawable/bgd_track"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="6px"
+            android:paddingRight="6px">
+
+            <TextView
+                android:id="@+id/bgd_dim_0"
+                android:layout_width="0px"
+                android:layout_height="84px"
+                android:layout_marginLeft="3px"
+                android:layout_marginRight="3px"
+                android:layout_weight="1"
+                android:background="@drawable/bgd_seg"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="@font/misans"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:text="0%"
+                android:textColor="@color/bgd_seg_text"
+                android:textSize="27.8px"
+                tools:ignore="HardcodedText" />
+
+            <TextView
+                android:id="@+id/bgd_dim_25"
+                android:layout_width="0px"
+                android:layout_height="84px"
+                android:layout_marginLeft="3px"
+                android:layout_marginRight="3px"
+                android:layout_weight="1"
+                android:background="@drawable/bgd_seg"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="@font/misans"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:text="25%"
+                android:textColor="@color/bgd_seg_text"
+                android:textSize="27.8px"
+                tools:ignore="HardcodedText" />
+
+            <TextView
+                android:id="@+id/bgd_dim_50"
+                android:layout_width="0px"
+                android:layout_height="84px"
+                android:layout_marginLeft="3px"
+                android:layout_marginRight="3px"
+                android:layout_weight="1"
+                android:background="@drawable/bgd_seg"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="@font/misans"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:text="50%"
+                android:textColor="@color/bgd_seg_text"
+                android:textSize="27.8px"
+                tools:ignore="HardcodedText" />
+        </LinearLayout>
+    </view>
+</FrameLayout>
