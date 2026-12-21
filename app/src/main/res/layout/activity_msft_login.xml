@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Microsoft sign-in on the hub grid (1610x720, see HubStage): 48px margins, a 520px glass card on the
+     left and the sign-in page in a 970px glass frame on the right. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/hub_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/background">
+
+    <org.levimc.launcher.ui.views.HubScene
+        android:id="@+id/hub_scene"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:tag="bare" />
+
+    <!-- Left card: x 48..568, y 48..672 -->
+    <view
+        android:id="@+id/msft_panel"
+        class="org.levimc.launcher.ui.views.HubScene$Glass"
+        android:layout_width="520px"
+        android:layout_height="624px"
+        android:layout_marginLeft="48px"
+        android:layout_marginTop="48px"
+        android:orientation="vertical"
+        android:paddingLeft="48px"
+        android:paddingTop="44px"
+        android:paddingRight="48px"
+        android:paddingBottom="44px">
+
+        <FrameLayout
+            android:layout_width="112px"
+            android:layout_height="112px"
+            android:background="@drawable/bg_msft_tile">
+
+            <ImageView
+                android:layout_width="62px"
+                android:layout_height="62px"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_msft_logo" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/msft_login_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="31px"
+            android:fontFamily="@font/hub_display"
+            android:includeFontPadding="false"
+            android:text="@string/ms_login_title"
+            android:textColor="#FFFFFF"
+            android:textSize="48px" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="13px"
+            android:fontFamily="@font/misans"
+            android:includeFontPadding="false"
+            android:lineSpacingExtra="1.85px"
+            android:text="@string/hub_signin_hint"
+            android:textColor="@color/text_secondary"
+            android:textSize="25px" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="0px"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/msft_login_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="@font/misans"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="@string/ms_login_starting"
+            android:textColor="#FFFFFF"
+            android:textSize="25px" />
+
+        <FrameLayout
+            android:id="@+id/msft_progress_track"
+            android:layout_width="match_parent"
+            android:layout_height="16px"
+            android:layout_marginTop="15px"
+            android:background="@drawable/bg_msft_track">
+
+            <View
+                android:id="@+id/msft_progress_seg"
+                android:layout_width="144px"
+                android:layout_height="16px"
+                android:background="@drawable/bg_msft_seg" />
+        </FrameLayout>
+
+        <LinearLayout
+            android:id="@+id/msft_cancel"
+            android:layout_width="match_parent"
+            android:layout_height="84px"
+            android:layout_marginTop="26px"
+            android:background="@drawable/bg_msft_cancel"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="32px"
+                android:layout_height="32px"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_bgd_close" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="10px"
+                android:fontFamily="@font/misans"
+                android:includeFontPadding="false"
+                android:text="@string/cancel"
+                android:textColor="#FFFFFF"
+                android:textSize="27px" />
+        </LinearLayout>
+    </view>
+
+    <!-- Right frame: x 592..1562, y 48..672; the page sits 14px inside it -->
+    <view
+        android:id="@+id/msft_web_frame"
+        class="org.levimc.launcher.ui.views.HubScene$Glass"
+        android:layout_width="970px"
+        android:layout_height="624px"
+        android:layout_marginLeft="592px"
+        android:layout_marginTop="48px"
+        android:orientation="vertical"
+        android:padding="14px">
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@drawable/bg_msft_web"
+            android:clipToOutline="true">
+
+            <WebView
+                android:id="@+id/msft_login_webview"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </FrameLayout>
+    </view>
+</FrameLayout>

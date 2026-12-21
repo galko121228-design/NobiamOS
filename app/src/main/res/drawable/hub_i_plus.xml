@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bare "+" of the Import button (mockup: 23x24, ~2.4px round stroke). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24px"
+    android:height="24px"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M12,1.2V22.8M1.2,12H22.8"
+        android:strokeColor="#040E04"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round" />
+</vector>

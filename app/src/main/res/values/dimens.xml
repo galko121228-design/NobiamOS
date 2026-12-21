@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shared spacing values for the hub content panels. -->
+    <dimen name="screen_pad_start">7dp</dimen>
+    <dimen name="screen_pad_end">16dp</dimen>
+    <dimen name="screen_pad_top">16dp</dimen>
+    <dimen name="screen_pad_bottom">24dp</dimen>
+</resources>

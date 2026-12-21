@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Splash on the hub grid (1610x720, see HubStage): sky and clouds with one centred glass card.
+     Progress, percent and the "preparing" label live inside the card. -->
+<FrameLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/hub_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/background"
+    tools:context=".ui.activities.SplashActivity">
+
+    <org.levimc.launcher.ui.views.HubScene
+        android:id="@+id/hub_scene"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:tag="bare" />
+
+    <FrameLayout
+        android:id="@+id/splashCardHost"
+        android:layout_width="700px"
+        android:layout_height="500px"
+        android:layout_gravity="center">
+
+        <view
+            class="org.levimc.launcher.ui.views.HubScene$Glass"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingBottom="56px"
+            android:paddingLeft="64px"
+            android:paddingRight="64px"
+            android:paddingTop="52px">
+
+            <FrameLayout
+                android:id="@+id/logoTile"
+                android:layout_width="150px"
+                android:layout_height="150px"
+                android:background="@drawable/bg_hub_tile">
+
+                <ImageView
+                    android:id="@+id/imgLogo"
+                    android:layout_width="150px"
+                    android:layout_height="150px"
+                    android:contentDescription="@string/splash_logo_desc"
+                    android:src="@mipmap/ic_launcher_round" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/tvAppName"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="30px"
+                android:fontFamily="@font/hub_display"
+                android:includeFontPadding="false"
+                android:text="@string/app_name"
+                android:textColor="@color/white"
+                android:textSize="80px"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvTagline"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12px"
+                android:fontFamily="@font/misans"
+                android:includeFontPadding="false"
+                android:text="@string/hero_subtitle"
+                android:textColor="@color/text_secondary"
+                android:textSize="27px" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <LinearLayout
+                android:id="@+id/splashProgressBlock"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tvPreparing"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:fontFamily="@font/misans"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="@string/splash_preparing"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="25px" />
+
+                    <TextView
+                        android:id="@+id/tvPercent"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginLeft="16px"
+                        android:fontFamily="@font/misans"
+                        android:includeFontPadding="false"
+                        android:text="0%"
+                        android:textColor="@color/primary"
+                        android:textSize="25px"
+                        android:textStyle="bold"
+                        tools:ignore="HardcodedText" />
+                </LinearLayout>
+
+                <ProgressBar
+                    android:id="@+id/loadingBar"
+                    style="@android:style/Widget.ProgressBar.Horizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="16px"
+                    android:layout_marginTop="16px"
+                    android:indeterminate="false"
+                    android:max="100"
+                    android:progress="0"
+                    android:progressDrawable="@drawable/bg_hub_progress" />
+            </LinearLayout>
+        </view>
+    </FrameLayout>
+</FrameLayout>

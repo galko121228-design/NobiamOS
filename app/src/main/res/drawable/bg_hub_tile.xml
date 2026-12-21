@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Logo tile on glass: same soft white fill as hub_soft, radius scaled for the tile. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#1AFFFFFF" />
+    <corners android:radius="36px" />
+</shape>

@@ -1,0 +1,241 @@
+#include <android/log.h>
+#include <dlfcn.h>
+#include <elf.h>
+#include <jni.h>
+#include <link.h>
+
+#include <atomic>
+#include <cinttypes>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+
+#include "pl/memory/Hook.hpp"
+#include "pl/memory/Vtable.hpp"
+
+#define LOG_TAG "LeviAttackCps"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+namespace {
+
+// 1.21.80 attack CPS sources.
+//
+// LocalPlayer::swing() is the client-side hook the game invokes for an
+// attack click that reaches the target/block resolution (entity hit, block
+// mining). The legacy 1.26.52 preloader uses the same semantic, but its
+// signature no longer matches this build. The LocalPlayer primary vtable slot
+// below and the 48-byte entry prefix were verified against 1.21.80
+// libminecraftpe.so; the full entry prefix occurs exactly once in that library.
+//
+// On touch, the attack buttons registered in MinecraftInputHandler
+// (button.destroy_or_attack -> action id 0x44, button.build_or_attack and
+// button.build_or_attack_or_block_select -> action id 0x60) invoke the shared
+// action handler at RVA 0x5efd0b4(client, &actionId, source, context) before
+// any target is resolved. When nothing is targeted the game can skip
+// LocalPlayer::swing(), so an air tap produced no event for the swing hook.
+// The action handler entry is located relative to the verified
+// LocalPlayer::swing address, its 48-byte prefix is byte-verified (also unique
+// in libminecraftpe.so), and only the two attack action ids are counted;
+// interact/build buttons (0x90, 0xb0, 0x94) are ignored.
+//
+// Both hooks only increment a monotonic sequence counter and immediately call
+// the original function. They perform no JNI calls, allocation or locking on
+// the game thread. Java polls the counter and correlates each new native
+// attack with an unused touch-down edge (or a primary mouse press), so holding
+// the attack button does not count every auto-swing, unrelated touches are
+// never counted, and a single press that trips both hooks is still counted
+// once. Installation is attempted at most once (CAS) and only after resolving
+// and byte-verifying the profiles; otherwise it fails closed.
+constexpr const char *kLocalPlayerTypeName = "11LocalPlayer";
+constexpr size_t kLocalPlayerSwingVtableSlot = 112;
+constexpr uintptr_t kLocalPlayerSwingRva = 0x6543f10;
+constexpr uintptr_t kTouchAttackActionRva = 0x5efd0b4;
+constexpr int32_t kActionDestroyOrAttack = 0x44;
+constexpr int32_t kActionBuildOrAttack = 0x60;
+
+constexpr uint8_t kLocalPlayerSwingEntry[] = {
+    0xff, 0xc3, 0x01, 0xd1, 0xfd, 0x7b, 0x05, 0xa9,
+    0xfd, 0x43, 0x01, 0x91, 0xf4, 0x4f, 0x06, 0xa9,
+    0x54, 0xd0, 0x3b, 0xd5, 0xf3, 0x03, 0x00, 0xaa,
+    0x88, 0x16, 0x40, 0xf9, 0xa8, 0x83, 0x1f, 0xf8,
+    0x3c, 0x39, 0x26, 0x95, 0xe0, 0x03, 0x13, 0xaa,
+    0x2b, 0xfc, 0xff, 0x97, 0x40, 0x04, 0x00, 0xb4,
+};
+
+constexpr uint8_t kTouchAttackActionEntry[] = {
+    0xff, 0x43, 0x05, 0xd1, 0xfd, 0x7b, 0x0f, 0xa9,
+    0xfd, 0xc3, 0x03, 0x91, 0xfc, 0x6f, 0x10, 0xa9,
+    0xfa, 0x67, 0x11, 0xa9, 0xf8, 0x5f, 0x12, 0xa9,
+    0xf6, 0x57, 0x13, 0xa9, 0xf4, 0x4f, 0x14, 0xa9,
+    0x57, 0xd0, 0x3b, 0xd5, 0xfc, 0x03, 0x03, 0xaa,
+    0xe8, 0x16, 0x40, 0xf9, 0xf5, 0x03, 0x02, 0xaa,
+};
+
+using LocalPlayerSwingFn = void (*)(void *);
+using TouchAttackActionFn = void (*)(void *, const int32_t *, void *, void *);
+
+std::atomic<bool> g_initialized{false};
+std::atomic<bool> g_actionHookReady{false};
+std::atomic<bool> g_installAttempted{false};
+std::atomic<uint32_t> g_attackSequence{0};
+std::mutex g_initMutex;
+LocalPlayerSwingFn g_localPlayerSwingOrig = nullptr;
+TouchAttackActionFn g_touchAttackActionOrig = nullptr;
+
+bool isExecutable(const void *pointer) {
+  struct Query {
+    uintptr_t address;
+    bool found;
+  } query{reinterpret_cast<uintptr_t>(pointer), false};
+
+  dl_iterate_phdr(
+      [](dl_phdr_info *info, size_t, void *data) -> int {
+        auto *q = static_cast<Query *>(data);
+        for (int i = 0; i < info->dlpi_phnum; ++i) {
+          const ElfW(Phdr) &phdr = info->dlpi_phdr[i];
+          if (phdr.p_type != PT_LOAD || (phdr.p_flags & PF_X) == 0) {
+            continue;
+          }
+          const uintptr_t start = info->dlpi_addr + phdr.p_vaddr;
+          if (q->address >= start && q->address < start + phdr.p_memsz) {
+            q->found = true;
+            return 1;
+          }
+        }
+        return 0;
+      },
+      &query);
+  return query.found;
+}
+
+bool matchesEntry(uintptr_t address, const uint8_t *expected, size_t size) {
+  return address != 0 &&
+         std::memcmp(reinterpret_cast<const void *>(address), expected,
+                     size) == 0;
+}
+
+void localPlayerSwingHook(void *self) {
+  g_attackSequence.fetch_add(1, std::memory_order_release);
+  if (g_localPlayerSwingOrig != nullptr) {
+    g_localPlayerSwingOrig(self);
+  }
+}
+
+// Runs on the game thread for every touch attack-button action, including taps
+// that target nothing (air swings). Only the two attack action ids are counted;
+// the Java tracker still requires a fresh touch-down edge for each event.
+void touchAttackActionHook(void *client, const int32_t *actionId, void *source,
+                           void *context) {
+  if (actionId != nullptr) {
+    const int32_t id = *actionId;
+    if (id == kActionDestroyOrAttack || id == kActionBuildOrAttack) {
+      g_attackSequence.fetch_add(1, std::memory_order_release);
+    }
+  }
+  if (g_touchAttackActionOrig != nullptr) {
+    g_touchAttackActionOrig(client, actionId, source, context);
+  }
+}
+
+bool ensureLocalPlayerSwingHook() {
+  std::lock_guard<std::mutex> lock(g_initMutex);
+  if (g_initialized.load(std::memory_order_acquire)) {
+    return true;
+  }
+  if (g_installAttempted.load(std::memory_order_acquire)) {
+    LOGE("LocalPlayer::swing hook installation was already attempted and did "
+         "not complete");
+    return false;
+  }
+
+  const uintptr_t target = pl::memory::resolveVtableFunction(
+      kLocalPlayerTypeName, kLocalPlayerSwingVtableSlot, "libminecraftpe.so");
+  if (target == 0 || !isExecutable(reinterpret_cast<const void *>(target))) {
+    LOGE("Failed to resolve LocalPlayer::swing: 0x%" PRIxPTR, target);
+    return false;
+  }
+  if (!matchesEntry(target, kLocalPlayerSwingEntry,
+                    sizeof(kLocalPlayerSwingEntry))) {
+    LOGE("LocalPlayer slot %zu at 0x%" PRIxPTR
+         " did not match the verified 1.21.80 profile",
+         kLocalPlayerSwingVtableSlot, target);
+    return false;
+  }
+
+  // The touch attack action handler is located from the already verified
+  // swing address and must match its own verified 1.21.80 prefix.
+  const uintptr_t actionTarget =
+      target - kLocalPlayerSwingRva + kTouchAttackActionRva;
+  if (target < kLocalPlayerSwingRva || actionTarget == 0 ||
+      !isExecutable(reinterpret_cast<const void *>(actionTarget)) ||
+      !matchesEntry(actionTarget, kTouchAttackActionEntry,
+                    sizeof(kTouchAttackActionEntry))) {
+    LOGE("Touch attack action handler at 0x%" PRIxPTR
+         " did not match the verified 1.21.80 profile",
+         actionTarget);
+    return false;
+  }
+
+  bool expected = false;
+  if (!g_installAttempted.compare_exchange_strong(expected, true,
+                                                  std::memory_order_acq_rel)) {
+    return false;
+  }
+
+  if (pl::memory::hook(reinterpret_cast<void *>(target),
+                       reinterpret_cast<void *>(localPlayerSwingHook),
+                       reinterpret_cast<void **>(&g_localPlayerSwingOrig)) != 0 ||
+      g_localPlayerSwingOrig == nullptr) {
+    LOGE("Failed to install LocalPlayer::swing hook at 0x%" PRIxPTR, target);
+    return false;
+  }
+
+  if (pl::memory::hook(reinterpret_cast<void *>(actionTarget),
+                       reinterpret_cast<void *>(touchAttackActionHook),
+                       reinterpret_cast<void **>(&g_touchAttackActionOrig)) != 0 ||
+      g_touchAttackActionOrig == nullptr) {
+    // Target/block swings are still counted by the swing hook; air taps stay
+    // uncounted rather than being guessed from touch input.
+    LOGE("Failed to install touch attack action hook at 0x%" PRIxPTR,
+         actionTarget);
+  } else {
+    g_actionHookReady.store(true, std::memory_order_release);
+    LOGI("Successfully hooked touch attack action handler at 0x%" PRIxPTR,
+         actionTarget);
+  }
+
+  g_initialized.store(true, std::memory_order_release);
+  LOGI("Successfully hooked LocalPlayer::swing for attack CPS");
+  return true;
+}
+
+}  // namespace
+
+extern "C" {
+
+JNIEXPORT jboolean JNICALL
+Java_org_levimc_launcher_core_mods_inbuilt_nativemod_AttackCpsMod_nativeEnsureHook(
+    JNIEnv *env, jclass clazz, jboolean verifyV1_21_80Profile) {
+  // This module only ships the byte-verified 1.21.80 profile. Other versions
+  // keep the legacy preloader attack hook; never install unverified bytes.
+  if (verifyV1_21_80Profile != JNI_TRUE) {
+    LOGE("Attack CPS hook refused without the verified 1.21.80 profile");
+    return JNI_FALSE;
+  }
+  return ensureLocalPlayerSwingHook() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_org_levimc_launcher_core_mods_inbuilt_nativemod_AttackCpsMod_nativeIsHookAvailable(
+    JNIEnv *env, jclass clazz) {
+  return g_initialized.load(std::memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_org_levimc_launcher_core_mods_inbuilt_nativemod_AttackCpsMod_nativeGetAttackSequence(
+    JNIEnv *env, jclass clazz) {
+  return static_cast<jint>(
+      g_attackSequence.load(std::memory_order_acquire));
+}
+}

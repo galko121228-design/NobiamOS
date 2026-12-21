@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Worlds / resource packs / behavior packs on the hub grid (1610x720, see HubStage), v2 mockup:
+     tabs are the heading, one description line under them, search + import on the right, one glass panel below. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <!-- Tabs: x 40, y 118..182 -->
+    <LinearLayout
+        android:id="@+id/hub_tabs"
+        android:layout_width="wrap_content"
+        android:layout_height="64px"
+        android:layout_marginLeft="40px"
+        android:layout_marginTop="118px"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/hub_tab_w"
+            android:layout_width="wrap_content"
+            android:layout_height="64px"
+            android:layout_marginRight="36px"
+            android:fontFamily="@font/hub_display"
+            android:gravity="center_vertical"
+            android:includeFontPadding="false"
+            android:text="@string/hub_worlds"
+            android:textColor="#FFFFFF"
+            android:textSize="32px" />
+
+        <TextView
+            android:id="@+id/hub_tab_r"
+            android:layout_width="wrap_content"
+            android:layout_height="64px"
+            android:layout_marginRight="36px"
+            android:fontFamily="@font/hub_display"
+            android:gravity="center_vertical"
+            android:includeFontPadding="false"
+            android:text="@string/hub_rp"
+            android:textColor="#FFFFFF"
+            android:textSize="32px" />
+
+        <TextView
+            android:id="@+id/hub_tab_b"
+            android:layout_width="wrap_content"
+            android:layout_height="64px"
+            android:layout_marginRight="36px"
+            android:fontFamily="@font/hub_display"
+            android:gravity="center_vertical"
+            android:includeFontPadding="false"
+            android:text="@string/hub_bp"
+            android:textColor="#FFFFFF"
+            android:textSize="32px" />
+
+    </LinearLayout>
+
+    <!-- One-line (behavior packs: two-line) description under the tabs -->
+    <TextView
+        android:id="@+id/behavior_packs_info"
+        android:layout_width="1300px"
+        android:layout_height="wrap_content"
+        android:layout_marginLeft="44px"
+        android:layout_marginTop="198px"
+        android:fontFamily="@font/misans"
+        android:includeFontPadding="false"
+        android:lineSpacingExtra="4px"
+        android:text="@string/behavior_packs_info"
+        android:textColor="#EEF6FA"
+        android:textSize="24px"
+        android:visibility="gone" />
+
+    <!-- Search: x 900..1362, y 118..182 -->
+    <view
+        android:id="@+id/search_glass"
+        class="org.levimc.launcher.ui.views.HubScene$Glass"
+        android:layout_width="462px"
+        android:layout_height="64px"
+        android:layout_marginLeft="900px"
+        android:layout_marginTop="118px"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <EditText
+            android:id="@+id/search_edit_text"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@android:color/transparent"
+            android:drawableStart="@drawable/hub_i_search"
+            android:drawablePadding="12px"
+            android:fontFamily="@font/misans"
+            android:hint="@string/search_hint"
+            android:includeFontPadding="false"
+            android:paddingLeft="21px"
+            android:paddingRight="24px"
+            android:singleLine="true"
+            android:textColor="#FFFFFF"
+            android:textColorHint="#EEF8FC"
+            android:textSize="24px" />
+    </view>
+
+    <!-- Import: x 1378..1578, y 118..182 -->
+    <TextView
+        android:id="@+id/hub_import"
+        android:layout_width="200px"
+        android:layout_height="64px"
+        android:layout_marginLeft="1378px"
+        android:layout_marginTop="118px"
+        android:background="@drawable/hub_green"
+        android:drawableStart="@drawable/hub_i_plus"
+        android:drawablePadding="12px"
+        android:fontFamily="@font/misans"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:paddingLeft="41px"
+        android:paddingRight="41px"
+        android:text="@string/hub_import"
+        android:textColor="#040E04"
+        android:textSize="25px"
+        android:visibility="gone" />
+
+    <!-- Content panel: x 32..1578, y 262..584 -->
+    <view
+        android:id="@+id/content_panel"
+        class="org.levimc.launcher.ui.views.HubScene$Glass"
+        android:layout_width="match_parent"
+        android:layout_height="322px"
+        android:layout_marginLeft="32px"
+        android:layout_marginTop="262px"
+        android:layout_marginRight="32px">
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/content_recycler_view"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:padding="12px" />
+
+            <TextView
+                android:id="@+id/content_empty"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:drawablePadding="12px"
+                android:fontFamily="@font/misans"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:lineSpacingExtra="-2px"
+                android:text="@string/content_empty"
+                android:textColor="#F5FCFE"
+                android:textSize="24px"
+                android:visibility="gone" />
+
+            <!-- Worlds empty state button: x 665..945, y 520..568 -->
+            <TextView
+                android:id="@+id/custom_flat_button"
+                android:layout_width="wrap_content"
+                android:layout_height="48px"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="16px"
+                android:background="@drawable/hub_green"
+                android:fontFamily="@font/misans"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:paddingLeft="35px"
+                android:paddingRight="35px"
+                android:text="@string/custom_flat_world"
+                android:textColor="#040E04"
+                android:textSize="24px"
+                android:visibility="gone" />
+
+            <FrameLayout
+                android:id="@+id/loading_overlay"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone">
+
+                <ProgressBar
+                    android:id="@+id/loading_progress"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center" />
+            </FrameLayout>
+        </FrameLayout>
+    </view>
+</FrameLayout>

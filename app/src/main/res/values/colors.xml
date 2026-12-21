@@ -1,0 +1,109 @@
+<resources>
+    <!-- Nobiam Hub "Glass & Sky" launcher palette. The in-game HUD uses the separate overlay_* palette. -->
+    <color name="primary">#7BDB68</color>
+    <color name="on_primary">#10220E</color>
+
+    <color name="secondary">#547A96</color>
+    <color name="on_secondary">#FFFFFF</color>
+
+    <color name="primary_container">#7BDB68</color>
+    <color name="on_primary_container">#10220E</color>
+
+    <color name="tertiary">#FFC857</color>
+    <color name="on_tertiary">#352708</color>
+
+    <color name="error">#F07E76</color>
+    <color name="on_error">#FFFFFF</color>
+
+    <color name="background">#93B9D2</color>
+    <color name="surface">#547A96</color>
+    <color name="surface_variant">#5B819D</color>
+    <color name="surface_raised">#6388A4</color>
+    <color name="on_background">#FFFFFF</color>
+    <color name="on_surface">#FFFFFF</color>
+    <color name="on_surface_variant">#E2ECF3</color>
+
+    <color name="outline">#8DAFC4</color>
+    <color name="white">#FFFFFF</color>
+    <color name="divider">#789AB3</color>
+    <color name="scrim">#66243F5A</color>
+    <!-- Pressed / hovered feedback laid over any surface. -->
+    <color name="ripple">#24FFFFFF</color>
+    <color name="ripple_on_accent">#33000000</color>
+
+    <color name="glow_green">#7BDB68</color>
+    <color name="glow_cyan">#5BCDE6</color>
+    <color name="abi_label_text">#FFFFFF</color>
+    <color name="accent_text">#10220E</color>
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#D6E4ED</color>
+    <color name="qa_icon_color">#10220E</color>
+    <color name="ic_launcher_adaptive_back">#F2F6FC</color>
+    <color name="nav_pill_bg">#527894</color>
+    <color name="nav_indicator">#7BDB68</color>
+    <color name="levi_bg">#93B9D2</color>
+
+    <!-- In-game overlay uses a separate midnight / electric-cyan palette in every app theme. -->
+    <color name="overlay_scrim">#1F060810</color>
+    <color name="overlay_accent">#7DB85A</color>
+    <color name="overlay_surface">#EB0F1218</color>
+    <color name="overlay_rail">#F00B0E14</color>
+    <color name="overlay_topbar">#CC141824</color>
+    <color name="overlay_action_bar">#B8141824</color>
+    <color name="overlay_card">#BF1A1F2C</color>
+    <color name="overlay_panel">#C41A1F2C</color>
+    <color name="overlay_input">#B80F121A</color>
+    <color name="overlay_text">#F2F4FA</color>
+    <color name="overlay_text_secondary">#B5BBCC</color>
+    <color name="overlay_text_muted">#A9B0C2</color>
+    <color name="overlay_accent2">#A9D68B</color>
+    <color name="overlay_live">#3EE6A0</color>
+    <color name="overlay_danger">#FF6B7A</color>
+    <color name="overlay_glass_stroke">#24FFFFFF</color>
+    <color name="net_good">#66D17A</color>
+    <color name="net_warn">#FFC857</color>
+    <color name="net_bad">#FF5A52</color>
+    <color name="overlay_divider">#26FFFFFF</color>
+
+    <!-- Home hero card + launch button -->
+    <color name="hero_start">#527894</color>
+    <color name="hero_end">#3D6380</color>
+    <color name="hero_stroke">#55FFFFFF</color>
+    <color name="hero_glow">#667BDB68</color>
+    <color name="hero_pill">#337BDB68</color>
+    <color name="launch_start">#8BE879</color>
+    <color name="launch_end">#65C953</color>
+    <color name="launch_edge">#66FFFFFF</color>
+    <color name="hero_glow_end">#007BDB68</color>
+    <color name="overlay_violet">#FFB547</color>
+    <color name="overlay_card_on">#D0233A1A</color>
+    <color name="overlay_on_accent">#FFFFFF</color>
+    <color name="ql_store_bg">#FFC857</color>
+    <color name="ql_store_fg">#352708</color>
+    <color name="ql_net_bg">#62CBE7</color>
+    <color name="ql_net_fg">#103A49</color>
+    <color name="ql_adv_bg">#E6A5BD</color>
+    <color name="ql_adv_fg">#512033</color>
+
+    <!-- Navigation rail card (Nobiam left bar) -->
+    <color name="glass_surface_stroke">#77FFFFFF</color>
+    <color name="glass_control_fill">#47708D</color>
+    <color name="glass_control_stroke">#447A9A</color>
+
+    <!-- Mod menu (HUD) accent tints: soft fill and thin line, follow the overlay accent in each theme. -->
+    <!-- Structural hairlines of the menu: pale slate-teal, readable on the tinted glass. -->
+    <color name="hud_hairline">#33B4D2D8</color>
+    <color name="hud_accent_soft">#337DB85A</color>
+    <color name="hud_accent_line">#997DB85A</color>
+    <color name="glass_fill">#28FFFFFF</color>
+    <color name="glass_rim">#66FFFFFF</color>
+    <color name="glass_icon_idle">#557D99</color>
+    <color name="log_timestamp">#8FB0C6</color>
+
+    <!-- Dialog / login mockups (1610x720 grid) -->
+    <color name="bgd_scrim">#800B1726</color>
+    <color name="bgd_chevron">#B3FFFFFF</color>
+    <color name="bgd_soft">#1AFFFFFF</color>
+    <color name="bgd_track">#11FFFFFF</color>
+    <color name="msft_web_bg">#F3F6F9</color>
+</resources>

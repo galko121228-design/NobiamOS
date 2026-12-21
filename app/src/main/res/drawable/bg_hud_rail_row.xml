@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Left-rail row on the dark glass: dense cold-teal plate, so the labels stay readable over any game frame. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#26FFFFFF">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#D9202E35" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+</ripple>
