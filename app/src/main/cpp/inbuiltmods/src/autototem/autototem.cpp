@@ -11,7 +11,7 @@
 //       skip unless mgr != 0, *(mgr + 8) != 0, *(mgr + 0x60) == 0, *(mgr + 0x68) == 0
 //       offhand stack = *(PlayerInventory + 0x580) + 0x18   (empty or not a totem?)
 //       search the 36 inventory stacks (Inventory + 0x140 vector, stride 0x98)
-//       find "totem_of_undying" by item name string (Item + 0xe8 HashedString -> +0xf0 string)
+//       find "totem_of_undying" by item name string (Item + 0xa8 HashedString -> +0xb0 string)
 //       SlotInfo src = {containerId 28 (hotbar) / 29 (inventory), slot idx, net-id payload}
 //       SlotInfo dst = {containerId 34 (offhand), slot 1, net-id payload of the offhand stack}
 //       guard   0xab04034(&guard, mgr)         begin request
@@ -124,7 +124,7 @@ constexpr size_t kInventoryItemsEnd = 0x148;
 constexpr size_t kItemStackStride = 0x98;
 constexpr size_t kItemStackHandle = 0x08;          // handle -> [handle] = Item*
 constexpr size_t kItemStackNetIdOffset = 0x80;     // ItemStack extra part (net-id payload)
-constexpr size_t kItemNameString = 0xf0;           // Item+0xe8 HashedString, std::string at +0xf0
+constexpr size_t kItemNameString = 0xb0;           // Item+0xa8 HashedString, std::string at +0xb0
 constexpr size_t kInventorySlots = 36;
 constexpr size_t kHotbarSlots = 9;
 
@@ -300,8 +300,9 @@ bool isTotemItem(const void *item) {
   if (vtable == nullptr || !isReadable(vtable)) return false;
   char name[64];
   if (!itemFullName(item, name, sizeof(name))) return false;
-  // Item ctor builds "minecraft:" + short name at Item+0xe8. Accept the short form as well in
-  // case a stack refers to an item registered without a namespace.
+  // Item ctor builds "minecraft:" + short name as a HashedString at Item+0xa8 (std::string at
+  // +0xb0). Accept the short form as well in case a stack refers to an item registered without
+  // a namespace.
   return std::strcmp(name, "minecraft:totem_of_undying") == 0 ||
          std::strcmp(name, "totem_of_undying") == 0;
 }

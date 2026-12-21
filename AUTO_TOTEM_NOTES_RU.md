@@ -44,8 +44,8 @@
 4. `inventory = *(playerInv + 0xb8)`; `std::vector<ItemStack>` в
    `Inventory + 0x140` (begin/end, stride `0x98`, до 36 слотов).
 5. Проверка предмета: `stack+8` → handle → `[handle]` = `Item*`;
-   `Item + 0xe8` — `HashedString` полного имени (`"minecraft:" + short name`),
-   `std::string` лежит в `Item + 0xf0`; сравниваем с `"minecraft:totem_of_undying"`
+   `Item + 0xa8` — `HashedString` полного имени (`u64 hash` в `+0xa8`,
+   `std::string` в `+0xb0`); сравниваем с `"minecraft:totem_of_undying"`
    (и на всякий случай с `"totem_of_undying"`). Перед чтением проверяется, что
    vtable-указатель `Item*` лежит в читаемом сегменте модуля.
 6. Слоты: индекс 0..8 — hotbar (`containerId 28 = 0x1c`, `slot = idx`);
@@ -95,7 +95,8 @@
   `+0x80` и `+0x90 = -1`)
 - `Item + 0xd0` — `std::string` namespace (`"minecraft"`)
 - `Item + 0xa8` — `HashedString` короткого имени (`std::string` в `+0xb0`)
-- `Item + 0xe8` — `HashedString` полного имени (`std::string` в `+0xf0`)
+- `Item + 0xa8` — `HashedString` полного имени: `u64 hash` в `+0xa8`, `std::string` в `+0xb0`
+  (подтверждено `HashedString` ctor `0xe0907f4` и assign `0xe090a50`)
 - `ItemStackNetManagerClient`: `+0x08` признак готовности, `+0x60` текущий запрос,
   `+0x68` очередь отправки
 
