@@ -595,6 +595,8 @@ Migration must complete before Nobiam can continue.</string>
     <string name="inbuilt_mod_potion_hud_desc">Shows active potion effects with icons, levels and timers. Verified for Minecraft 1.21.80 only; the panel stays disabled on other builds.</string>
     <string name="inbuilt_mod_fullbright">Fullbright</string>
     <string name="inbuilt_mod_fullbright_desc">Makes the world fully bright by forcing the lightmap to maximum. Verified for Minecraft 1.21.80 only; stays disabled on other builds.</string>
+    <string name="inbuilt_mod_auto_totem">Auto Totem</string>
+    <string name="inbuilt_mod_auto_totem_desc">Automatically moves a Totem of Undying into your offhand when it is empty or after the totem activates. Verified for Minecraft 1.21.80 only; stays disabled on other builds.</string>
     <string name="potion_hud_title">POTIONS</string>
     <string name="potion_hud_drag_hint">DRAG TO MOVE</string>
     <string name="potion_hud_unsupported">Potion data unavailable</string>

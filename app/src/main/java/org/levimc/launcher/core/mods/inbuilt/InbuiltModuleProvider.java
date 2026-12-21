@@ -74,6 +74,9 @@ public final class InbuiltModuleProvider {
         mods.add(create(activity, manager, overlayManager, ModIds.FULLBRIGHT,
                 R.string.inbuilt_mod_fullbright, R.string.inbuilt_mod_fullbright_desc,
                 groupName));
+        mods.add(create(activity, manager, overlayManager, ModIds.AUTO_TOTEM,
+                R.string.inbuilt_mod_auto_totem, R.string.inbuilt_mod_auto_totem_desc,
+                groupName));
         mods.add(create(activity, manager, overlayManager, ModIds.FPS_UNLOCK,
                 R.string.inbuilt_mod_fps_unlock, R.string.inbuilt_mod_fps_unlock_desc,
                 groupName));
@@ -116,7 +119,8 @@ public final class InbuiltModuleProvider {
                                                               InbuiltModManager manager,
                                                               String modId) {
         List<UnifiedMod.ConfigEntry> configs = new ArrayList<>();
-        if (!ModIds.FPS_UNLOCK.equals(modId) && !ModIds.FULLBRIGHT.equals(modId)) {
+        if (!ModIds.FPS_UNLOCK.equals(modId) && !ModIds.FULLBRIGHT.equals(modId)
+                && !ModIds.AUTO_TOTEM.equals(modId)) {
             configs.add(config(CFG_OVERLAY_SIZE,
                     context.getString(R.string.mod_config_overlay_button_size_dp),
                     UnifiedMod.ConfigType.SLIDER_INT,

@@ -17,6 +17,7 @@ add_library(inbuiltmods SHARED
     src/nametag/nametag.cpp
     src/tablist/tablist.cpp
     src/attackhook/attackhook.cpp
+    src/autototem/autototem.cpp
 )
 
 target_include_directories(inbuiltmods PRIVATE 

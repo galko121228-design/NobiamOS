@@ -21,6 +21,7 @@ import com.mojang.minecraftpe.MainActivity
 import org.levimc.launcher.core.crash.CrashReporter
 import org.levimc.launcher.core.mods.ModManager
 import org.levimc.launcher.core.mods.inbuilt.FpsUnlock
+import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoTotemMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FpsMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NametagMod
@@ -172,6 +173,7 @@ class MinecraftActivity : MainActivity() {
 
     private fun stopInbuiltModServices() {
         FullbrightMod.setEnabled(false)
+        AutoTotemMod.setEnabled(false)
         overlayManager?.hideAllOverlays()
         overlayManager = null
     }
@@ -200,6 +202,7 @@ class MinecraftActivity : MainActivity() {
         if (!gameRuntimeStarted || isFinishing || isDestroyed) return
         applyFpsUnlockPreference()
         applyFullbrightPreference()
+        applyAutoTotemPreference()
         ensureNametag()
         if (InbuiltModManager.getInstance(this).isModMenuEnabled) {
             if (overlayManager == null) startInbuiltModServices()
@@ -221,6 +224,14 @@ class MinecraftActivity : MainActivity() {
         val enabled = manager.isModMenuEnabled &&
             manager.resolveInbuiltModEnabled(ModIds.FULLBRIGHT, false)
         FullbrightMod.setEnabled(enabled)
+    }
+
+    fun applyAutoTotemPreference() {
+        if (isFinishing || isDestroyed) return
+        val manager = InbuiltModManager.getInstance(this)
+        val enabled = manager.isModMenuEnabled &&
+            manager.resolveInbuiltModEnabled(ModIds.AUTO_TOTEM, false)
+        AutoTotemMod.setEnabled(enabled)
     }
 
     /**
@@ -372,6 +383,7 @@ class MinecraftActivity : MainActivity() {
         }
         fpsUnlock.setEnabled(false, mSurfaceView?.holder)
         FullbrightMod.setEnabled(false)
+        AutoTotemMod.setEnabled(false)
         overlayManager?.setResumed(false)
         nametagOverlay?.setActive(false)
         val shouldRestartAfterNormalExit = shouldRestartAfterNormalExit()

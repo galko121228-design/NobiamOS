@@ -11,6 +11,7 @@ import org.levimc.launcher.core.mods.inbuilt.ExternalModBridge;
 import org.levimc.launcher.core.minecraft.MinecraftActivity;
 import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager;
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds;
+import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoTotemMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod;
 
 import java.util.ArrayList;
@@ -106,6 +107,7 @@ public class InbuiltOverlayManager {
         modActiveStates.put(ModIds.POTION_HUD, false);
         modActiveStates.put(ModIds.TAB_LIST, false);
         modActiveStates.put(ModIds.FULLBRIGHT, false);
+        modActiveStates.put(ModIds.AUTO_TOTEM, false);
         modActiveStates.put(ModIds.SNAPLOOK, false);
         modActiveStates.put(ModIds.FREELOOK, false);
         modActiveStates.put(ModIds.VIRTUAL_CURSOR, false);
@@ -153,6 +155,7 @@ public class InbuiltOverlayManager {
         restorePersistedInbuiltModState(manager, ModIds.POTION_HUD);
         restorePersistedInbuiltModState(manager, ModIds.TAB_LIST);
         restorePersistedInbuiltModState(manager, ModIds.FULLBRIGHT);
+        restorePersistedInbuiltModState(manager, ModIds.AUTO_TOTEM);
         restorePersistedInbuiltModState(manager, ModIds.SNAPLOOK);
         restorePersistedInbuiltModState(manager, ModIds.FREELOOK);
         restorePersistedInbuiltModState(manager, ModIds.VIRTUAL_CURSOR);
@@ -179,6 +182,15 @@ public class InbuiltOverlayManager {
                 game.applyFullbrightPreference();
             } else {
                 FullbrightMod.setEnabled(enabled);
+            }
+            return;
+        }
+        if (ModIds.AUTO_TOTEM.equals(modId)) {
+            modActiveStates.put(modId, enabled);
+            if (activity instanceof MinecraftActivity game) {
+                game.applyAutoTotemPreference();
+            } else {
+                AutoTotemMod.setEnabled(enabled);
             }
             return;
         }

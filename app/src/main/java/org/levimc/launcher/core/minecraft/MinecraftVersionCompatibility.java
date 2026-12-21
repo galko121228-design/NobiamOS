@@ -190,6 +190,23 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
+     * Auto Totem hooks {@code LocalPlayer::tick} (vtable slot 224) and sends a vanilla
+     * ItemStackRequestActionSwap through byte-verified 1.21.80 helpers. The vtable slot,
+     * helper bodies and slot/item offsets were verified against 1.21.80 only, so the native
+     * module must stay off everywhere else and fail closed instead of guessing.
+     */
+    public static boolean hasAutoTotemProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasAutoTotemProfile() {
+        return hasAutoTotemProfile(currentVersion);
+    }
+
+    /**
      * The nametag icon hooks {@code HudNameTagRenderer::render} (vtable slot 17) and resolves the
      * {@code LocalPlayer} primary vtable through its RTTI typeinfo to detect the local player.
      * The vtable slot, the render prologue and the RTTI layout were verified against 1.21.80
