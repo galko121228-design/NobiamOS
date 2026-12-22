@@ -37,11 +37,11 @@ public final class AutoTotemMod {
     /** Installs the hook synchronously. Scans the game library: never call it on the UI thread. */
     public static boolean init() {
         if (!isSupportedVersion()) {
-            Log.w(TAG, "auto totem is only verified for Minecraft 1.21.80, current is "
-                    + MinecraftVersionCompatibility.getCurrentVersion());
+            Log.w(TAG, "auto totem: unsupported version " + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }
         if (!InbuiltModsNative.loadLibrary()) {
+            Log.w(TAG, "auto totem: failed to load inbuiltmods library");
             return false;
         }
         return nativeInit();
@@ -57,8 +57,7 @@ public final class AutoTotemMod {
     public static boolean setEnabled(boolean enabled) {
         wanted = enabled;
         if (enabled && !isSupportedVersion()) {
-            Log.w(TAG, "auto totem is only verified for Minecraft 1.21.80, current is "
-                    + MinecraftVersionCompatibility.getCurrentVersion());
+            Log.w(TAG, "setEnabled: unsupported version " + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {

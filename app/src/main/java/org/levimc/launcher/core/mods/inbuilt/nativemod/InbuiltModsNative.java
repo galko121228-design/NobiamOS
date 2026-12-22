@@ -10,7 +10,7 @@ public class InbuiltModsNative {
             libraryLoaded = true;
             return true;
         } catch (UnsatisfiedLinkError e) {
-            e.printStackTrace();
+            android.util.Log.w("LeviAutoTotem", "loadLibrary failed: " + e.getMessage());
             return false;
         }
     }
