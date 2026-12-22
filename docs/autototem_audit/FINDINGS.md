@@ -28,7 +28,7 @@ Ghidra VA = ELF RVA + 0x100000 (ниже везде ELF RVA).
    - `0xab0405c(&guard)` — finish: если `guard.active` → `0xaaf76b8([guard])`; затем guard обнуляется.
      - `0xaaf76b8`: `0xaaf77c4(mgr)` — забирает builder `[mgr+0x60]` (в `0xaaf77c4`: `str xzr,[x19,#0x60]`) и кладёт его в очередь `[mgr+0x68]` (вектор; при `==0` аллоцируется 0x18 байт: `mov w0,#0x18; bl 0xe41f750; ... str x0,[x20,#0x68]`).
 3. `0xaaf74dc(mgr, mode)` — создаёт builder: `mov w0,#0x48; bl 0xe41f750`, vtable `0xe882ab0`, пишет `[builder+8]=id`, `[builder+0x28]=-1`, `str x8,[mgr+0x60]`.
-4. Отправка: `ItemStackNetManagerClient::sendPending 0xaaf80dc` вызывается из `LocalPlayer::tick 0x65424ec` (`ldr x0,[x0,#0x9e8]; bl 0xaaf80dc` в самом начале тика):
+4. Отправка: `ItemStackNetManagerClient::sendPending 0xaaf80dc` вызывается из настоящего `LocalPlayer::tick` (слот 25, RVA `0x6540bf4`) в `0x65416b8: ldr x0,[x19,#0x9e8]; 0x65416bc: bl 0xaaf80dc` (не в самом начале: ранние выходы `0x6540c54`/`0x6540c60` → `0x65417bc` минуют его; `0x65424ec` — это `setContainerManagerModel`, там свой вызов `sendPending` в `0x6542514`, см. §7):
    - если `[mgr+0x68] != 0`: `[mgr vtable+0x10]` = `0xaaf3bb0: ldrb w0,[x0,#8]; ret`;
    - если байт `[mgr+8] == 0` → очередь очищается без отправки (`0xaaf8190: str xzr,[x19,#0x68]` + освобождение);
    - если `== 1` → `0x8e84888` формирует пакет и `[mgr+0x10]->[vtable+0x738](packet)`; вектор очищается.
@@ -55,11 +55,12 @@ Ghidra VA = ELF RVA + 0x100000 (ниже везде ELF RVA).
 
 | Сущность | Статус | Доказательство |
 |---|---|---|
-| `LocalPlayer::tick` vtable slot 224 (`0x700/8`), RVA `0x65424ec` | ПОДТВЕРЖДЕНО | typeinfo `11LocalPlayer`, vtable `0xe624fa8`, слот 224 = `0x65424ec`; префикс 48 байт совпадает с `kTickEntry`; в начале тика `ldr x0,[x0,#0x9e8]; bl 0xaaf80dc` |
-| `LocalPlayer+0x580` = PlayerInventory* (offhand ItemStack at +0x18) | ПОДТВЕРЖДЕНО | `LocalPlayer::tick`/инвентарь: `[self+0x580]+0x18`; `OffhandContainerModel` ctor `0xab7c4c8(.., x3=Player)` и `0xab7c698` getSlotOffset = 1 |
+| `LocalPlayer::tick` vtable slot 25 (`0xc8/8`), RVA `0x6540bf4` | ПОДТВЕРЖДЕНО (§7) | typeinfo `11LocalPlayer`, vtable `0xe624fa8`, слот 25 = `0x6540bf4`; 48-байтный префикс (`str d8,[sp,#-0x70]! ...`) встречается в бинарнике 1 раз; внутри `0x65416b8: ldr x0,[x19,#0x9e8]; 0x65416bc: bl 0xaaf80dc`; цепочка базовых вызовов `0x6540bf4` → `0xac87ffc` → `0xaecaf60` → `0xaf68c60` |
+| `LocalPlayer` vtable slot 224 (`0x700/8`), RVA `0x65424ec` = `setContainerManagerModel(shared_ptr<ContainerManagerModel>)` (НЕ тик) | ПОДТВЕРЖДЕНО (§7) | вызывает базовый `Player::setContainerManagerModel 0xac8bde8` в `0x6542598`, копирует shared_ptr `[x19+0x568]` через `0xac9dc34`, уведомляет `[x19+0x788]` (vtable+0x18); строки в `0xac8bde8`: `'Player.cpp'`, `'mContainerManagerSubscribers'` |
+| `LocalPlayer+0x580` = PlayerInventory* (offhand ItemStack at +0x18) | ПОДТВЕРЖДЕНО | `Player` ctor `0xac82304..0xac82360`: new 0xe8 → `0xac48080(&inv)`, `str x21,[x19,#0x580]`; ctor `0xac48080`: `add x0,x20,#0x18; bl 0xb9f7ba0` (embedded ItemStack), `[x20+0xb8]=Inventory*`; dtor `0xac480d8` (vtable slot 1) чистит `+0x18`; `OffhandContainerModel` ctor `0xab7c4c8(.., x3=Player)` и `0xab7c698` getSlotOffset = 1 |
 | `PlayerInventory+0xb8` = `Inventory*`; `Inventory+0x140` = `std::vector<ItemStack>` (stride 0x98) | ПОДТВЕРЖДЕНО | `0xaaef0dc` getItem: `ldp x8,x9,[x0,#0x140]; mov w10,#0xca1b; movk w10,#0x286b,lsl#16; sub x9,x9,x8; lsr x9,x9,#3; mul w9,w9,w10; cmp w9,w1; ... mov w9,#0x98; umaddl x0,w1,w9,x8`; `0xaaef120` size аналогично |
-| `ItemStack+0x08` handle → `[handle]` = Item* | ПОДТВЕРЖДЕНО | `0xabb25cc`/`0xb9fa624`/стек-хелперы `0xb9de6cc`, `0xb9f83ec` |
-| `Item+0xa8` = HashedString, `Item+0xb0` = std::string полного имени `"minecraft:totem_of_undying"` | ПОДТВЕРЖДЕНО | строка в `.rodata` по `0x25dddf8`; `HashedString ctor 0xe0907f4`/assign `0xe090a50`; фикс `fd030bd` |
+| `ItemStack+0x08` handle → `[handle]` = Item* | ПОДТВЕРЖДЕНО | `0xabb25cc`/`0xb9fa624`/стек-хелперы `0xb9de6cc`, `0xb9f83ec`; повторно: `0x5deea2c`: `ldrb w8,[x0,#0x23]; cbz w8; ldr x8,[x21,#8]; cbz x8; ldr x8,[x8]` |
+| `Item+0xa8` = HashedString, `Item+0xb0` = std::string полного имени `"minecraft:totem_of_undying"` | ПОДТВЕРЖДЕНО (косвенно для `+0xb0`) | строка в `.rodata` по `0x25dddf8`; прямой xref `0xb9a3030..0xb9a3038`: `adrp x2,#0x25dd000; add x2,x2,#0xdf8; bl 0xe0909bc` — статическая таблица HashedString (`0xb99cf88`), не конструктор Item; `HashedString` = hash + `std::string`; фикс `fd030bd` |
 | libc++ std::string layout: long: flag в бите 0 `+0`, size `+8`, data `+16`; short: size `+0>>1`, data `+1` | ПОДТВЕРЖДЕНО | `0x5397fac`/`0xe0907f4`: `ldp x10,x9,[x1,#8]; ldrb w8,[x1]; tst w8,#1; lsr x8,w8,#1; csinc x1,x9,x1,ne; csel x2,x8,x10,eq` |
 | `mgr+8` = байтовый флаг отправки; `mgr+9` = 1 (клиент) | ПОДТВЕРЖДЕНО | `0xaaf3514`: `strb w3,[x0,#8]; strb w2,[x0,#9]`; `0xaaf47a8`: `mov w3,w2; mov w2,#1; bl 0xaaf3514`; `0xaaf3bb0` (`vtable+0x10`): `ldrb w0,[x0,#8]; ret`; `0xaaf80dc`: `[vtable+0x10]` → при 0 очередь удаляется (`0xaaf8190`), при 1 пакет уходит (`0xaaf825c blr [vtable+0x738]`) |
 | `mgr+0x60` = builder (unique_ptr), `mgr+0x68` = очередь (unique_ptr<vector>) | ПОДТВЕРЖДЕНО | ctor `0xaaf47a8`: `str xzr,[x20,#0x60]!` (`+0x60=0`), `str xzr,[x19,#0x68]`; `0xaaf74dc`: `str x8,[x0,#0x60]`; `0xaaf76b8`: `str x19,...` в `[x20+0x68]`, при null `mov w0,#0x18; bl 0xe41f750`; `0xaaf80dc`: `ldr x8,[x0,#0x68]; cbz` |
@@ -77,7 +78,7 @@ Ghidra VA = ELF RVA + 0x100000 (ниже везде ELF RVA).
 
 | Шаг | Ваниль | Мод (до фикса) | Расхождение |
 |---|---|---|---|
-| Триггер | UI-действие / тик `LocalPlayer` | хук `LocalPlayer::tick`; оригинал вызывается первым, затем логика | Нет (оригинал всегда 1 раз; `sendPending` дренирует очередь на следующем тике, как и у ванили) |
+| Триггер | UI-действие / тик `LocalPlayer` | до шага 9: хук стоял на слоте 224 (`0x65424ec` = `setContainerManagerModel`), т.е. НЕ на тике; после шага 9: слот 25 (`0x6540bf4`); оригинал вызывается первым, затем логика | **ДА (E)**: на неверной функции (сеттер контейнера) логика не выполнялась в обычной игре → пустой лог; исправлено на слот 25. Оригинал всегда 1 раз; `sendPending` дренирует очередь на следующем тике, как и у ванили |
 | Получение mgr | `[controller+0x30]→0xac90428` | `*(LocalPlayer+0x9e8)` | Нет (тот же объект, `0x653f4b0` пишет `[player+0x9e8]`) |
 | Проверка mgr | `0xaaf3b94` (`+9`), `[mgr+0x60]` | `load<uintptr_t>(mgr,8)==0` | **ДА (B)**: 8-байтовое чтение захватывает `+9=1`; флаг `+8` (который проверяет `sendPending`) не проверяется фактически |
 | Builder/guard | `0xaaf73d4`/`0xab04034`: active = `[mgr+0x60]==0`, при 0 — `0xaaf74dc(mgr,0)` | `0xab04034(&guard,mgr)` | Нет (инструкция в инструкцию) |
@@ -94,6 +95,7 @@ Ghidra VA = ELF RVA + 0x100000 (ниже везде ELF RVA).
 
 ## 4. Объяснение симптома
 
+- **E (ПОДТВЕРЖДЕНО, главная причина «не работает» после фиксов A/B и пустого лога; исправлено в шаге 9)**: хук стоял на слоте 224 (`0x700/8`, `0x65424ec`), а это `LocalPlayer::setContainerManagerModel(std::shared_ptr<ContainerManagerModel>)`, а не тик. В обычной игре после входа в мир этот сеттер не вызывается, поэтому `trySwapTotem` не выполнялся и лог был пуст. Настоящий `LocalPlayer::tick` — слот 25 (`0xc8/8`, `0x6540bf4`), он и захукан теперь. Почему раньше в логе была строка A: сеттер контейнера всё же вызывается при смене контейнера (например, при входе в мир/открытии UI), тогда `trySwapTotem` один раз срабатывал и из-за бага A писал `"No totem of undying found in inventory"`.
 - **A (ПОДТВЕРЖДЕНО, объясняет «No totem of undying found in inventory» при наличии тотема)**: неверный `readStdString` для long-строки. Пользовательский лог это подтверждает.
 - **B (ПОДТВЕРЖДЕНО как ошибка кода; влияние на симптом — ГИПОТЕЗА)**: чтение `mgr+8` как 8 байт. Так как `mgr+9=1` всегда, проверка `!=0` проходит даже при `+8==0`. Если `+8==0`, `sendPending` молча удаляет очередь (`0xaaf8190`), запрос не уходит, сервер ничего не делает. После исправления при `+8==0` мод выведет «ItemStackNetManagerClient cannot send requests (flag +8 is off)». Насколько часто `+8==0` в реальной игре — не доказано (флаг задаётся из `[x19+0x568]` в `0x670becc` при создании менеджера; в штатной игре ожидается 1).
 - **C (НЕ НАЙДЕНО как причина)**: маппинг ContainerId/слотов, SlotInfo, payload, begin/add/finish совпадают с ванилью (см. таблицу). Если сервер всё же отклонит запрос, в логе будет «Sent swap request», а тотем не перенесётся — это и будет признаком C (или неучтённого состояния).
@@ -106,6 +108,9 @@ Ghidra VA = ELF RVA + 0x100000 (ниже везде ELF RVA).
 2. Проверка флага менеджера: `load<uint8_t>(mgr, 8) == 0` вместо `load<uintptr_t>(mgr, 8) == 0` (по `0xaaf3bb0`/`0xaaf80dc`).
 3. Логи причин при каждом return по смене состояния (коды 0..12), сохранён лог отправленного запроса.
 4. Комментарии в шапке уточнены (байтовый флаг `+8`, SlotInfo поля, `0xaaf74dc` создание builder).
+5. Шаг 9: точка хука исправлена — слот 25 (`0xc8/8`), RVA `0x6540bf4`, 48-байтный `kTickEntry`
+   нового пролога; комментарии про тик и `sendPending` исправлены (раньше ошибочно указывали
+   слот 224 / `0x65424ec`).
 
 ## 6. Недоказанное / остаточные риски
 
@@ -113,3 +118,36 @@ Ghidra VA = ELF RVA + 0x100000 (ниже везде ELF RVA).
 - Не прослежено до конца: соответствие wire-`ContainerId 34` (offhand) обёртке id 1..4 в `handleItemStackResponse` и запись принятого ответа именно в `PlayerInventory+0x18`; типы backing-контейнеров id 2/3/4 (`0xac41868(Player+8)` → `[+0]`/`[+8]`, `[Player+0x848]`) не установлены. Сам факт применения ответа через `setItem` backing-контейнера — ПОДТВЕРЖДЕНО.
 - Поведение сервера (C) на конкретном сервере не проверялось; после фикса A+B лог покажет: «Sent swap request» без переноса → C; перенос только после перезахода → D.
 - Пока сервер не ответил, мод при каждом тике после истечения 500 мс кулдауна может повторно отправлять тот же swap (исходный слот и offhand ещё не изменились) — это следствие требования «один запрос за раз, кулдаун 500 мс»; после принятого ответа offhand содержит тотем → состояние 2, отправка прекращается.
+- Не проверено на устройстве, что GlossHook (`libGlossHook.a`, закрытый) корректно релоцирует пролог `0x6540bf4` с pre-index инструкцией `str d8,[sp,#-0x70]!`. Это стандартная инструкция сохранения callee-saved FP-регистра; при ошибке `pl::memory::hook` вернёт ошибку и будет `LOGE("Failed to install LocalPlayer::tick hook...")`, но проверить это можно только запуском.
+- Ранние выходы тика `0x6540c54`/`0x6540c60` → `0x65417bc` (эпилог) минуют `sendPending`; в эти тики наш хук всё равно вызывает `trySwapTotem` после оригинала, но если запрос уже в очереди `[mgr+0x68]`, он ждёт следующего полного тика (проверка `+0x68 == 0`), т.е. безопасно.
+
+## 7. Шаг 9: ручной ре-аудит точки хука и сущностей (после пустого лога)
+
+### 7.1 Главное: слот 224 — не тик; настоящий тик — слот 25 (ПОДТВЕРЖДЕНО)
+
+- `resolveVtableFunction("11LocalPlayer", slot, "libminecraftpe.so")`: typeinfo `0xe626018` (`"11LocalPlayer"`), vtable `0xe624fa8`.
+- Слот 224 (`0x700/8`, `0xe624fa8 + 0x700`) = RVA **`0x65424ec`** — это `LocalPlayer::setContainerManagerModel(std::shared_ptr<ContainerManagerModel>)`:
+  - вызывает базовый `Player::setContainerManagerModel 0xac8bde8` в `0x6542598`;
+  - копирует `shared_ptr` из `[x19+0x568]` через `0xac9dc34`;
+  - уведомляет `[x19+0x788]` (vtable+0x18);
+  - в `0xac8bde8` строки `'Invalid container manager publisher in Player'`, `'mContainerManagerSubscribers'`, `'Player.cpp'`, `'void Player::setContainerManagerModel(std::shared_ptr<ContainerManagerModel>)'`;
+  - собственный вызов `sendPending 0xaaf80dc` в `0x6542514` — поэтому старый хук изредка срабатывал и один раз написал строку A, но в обычном тике не вызывался.
+  - BL-вызовов на `0x65424ec`/`0x6540bf4` нет — только виртуальные вызовы.
+- Слот 25 (`0xc8/8`, `0xe624fa8 + 0xc8`) = RVA **`0x6540bf4`** — настоящий `LocalPlayer::tick`:
+  - пролог: `str d8,[sp,#-0x70]!; stp x29,x30,[sp,#0x10]; add x29,sp,#0x10; stp x28,x27,[sp,#0x20]; stp x26,x25,[sp,#0x30]; stp x24,x23,[sp,#0x40]; stp x22,x21,[sp,#0x50]; stp x20,x19,[sp,#0x60]; sub sp,sp,#0x270; mrs x25,tpidr_el0; mov x19,x0; ldr x8,[x25,#0x28]; stur x8,[x29,#-0x20]; ldrb w8,[x0,#0xdc8]`;
+  - байты 48-байтного префикса: `e8 0f 19 fc fd 7b 01 a9 fd 43 00 91 fc 6f 02 a9 fa 67 03 a9 f8 5f 04 a9 f6 57 05 a9 f4 4f 06 a9 ff c3 09 d1 59 d0 3b d5 f3 03 00 aa 28 17 40 f9`; в бинарнике этот 48-байтный префикс встречается 1 раз (32-байтный — 183 раза);
+  - `x1` не используется как аргумент: первая запись в `x1` — `0x6540c90: mov x1,x0`, т.е. сигнатура только `this` (x0);
+  - цепочка базовых вызовов: `0x6540bf4` → `0x6540cb4: bl 0xac87ffc` (Player slot 25) → `0xac8824c: bl 0xaecaf60` (Mob slot 25) → `0xaecafa4: bl 0xaf68c60` (Actor slot 25) → `0xab87d4c`, `0xaf68ca8`, tail-call slot 26 `[x8+0xd0]`;
+  - `sendPending 0xaaf80dc` на `[x19+0x9e8]`: `0x65416b8: ldr x0,[x19,#0x9e8]; 0x65416bc: bl 0xaaf80dc` (реальная дренажка очереди каждый полный тик); `0xac9dc34` в `0x65412b8`; далее `0xac8c5c8(x19)` в `0x65416c4`, таймеры `[+0xed0]`/`[+0xf28]`, хелперы `0xaf71c78`, `0xaf5fd3c`, `0xaf663f8`, `0x6541ba8`, `0x6541d4c`, `0x6542088`; строки `'gamePlayEmote'`, `'gamePlayFlying'`, `'/gameplay/death'`, `'gamePlayNormal'`, `'gamePlayInWater'`;
+  - ранние выходы `0x6540c54: tbz w0,#0,#0x65417bc` и `0x6540c60: tbz w0,#0,#0x65417bc` ведут в эпилог (`0x65417bc`), минуя `sendPending`.
+- `0x654261c` (BL из `0x671484c`, fn `0x671479c`) ставит `[x19+0xda4]`, `[x19+0xda5]=1` и условно tail-call'ит слот 224 — это не тик.
+
+### 7.2 Повторная проверка сущностей мода (ПОДТВЕРЖДЕНО)
+
+- `PlayerInventory` ctor `0xac48080` (vtable `0xe89cf08`, slot 1 dtor `0xac480d8`): `mov x20,x0; ... add x0,x0,#0x18; bl 0xb9f7ba0` (embedded ItemStack по `+0x18`), `[x20+0x10]=0`, `[x20+0xb0]=0`; `ldr x8,[x19]; str xzr,[x19]; str x8,[x20+0xb8]` → `+0xb8 = Inventory*`. Вызов: `0xac8232c: mov w0,#0xe8; bl new; ... 0xac82340: bl 0xac48080`; `Inventory` (0x160 байт, `0xaaed370`) создан на `0xac82304..0xac82324` (vt `0xe8a4d30`), затем `0xac82360: str x21,[x19,#0x580]`.
+- `0xabb25cc(out, model, w2=idx, x3=payloadSrc)`: `ldr x8,[x23]; ldr x8,[x8,#0xb8]; blr x8` (getSlotOffset); `ldr x8,[x23,#0x28]; add w10,w0,w22; ldr w9,[x23,#0x30]; str x8,[x20]; str w9,[x20,#8]; strb w10,[x20,#0xc]; add x0,x20,#0x10; mov x1,x21; bl 0xaaf23c8` → `SlotInfo`: `+0` containerId(u8)+rawId, `+8` hasValue(u32), `+0xc` slot(getSlotOffset+idx), `+0x10` payload. Наш `SlotInfo` (0x28) совпадает.
+- `InventoryContainerModel` getSlotOffset `0xabe7f60`: `ldrb w8,[x0,#0x28]; cmp w8,#0x1d; b.ne → 0`; иначе `[x0+0x130] → 0xac7ac70 → [+0x580] → 0xac48838 → [+0xb8] → 0xaaef0d4` = 9 (`mov w0,#9; ret`). Offhand `0xab7c698`: `mov w0,#1; ret`.
+- `OffhandContainerModel` ctor `0xab7c4c8(model, w1=0x22, w2=1, x3)`: desc `{strb w1,[sp,#8]; str wzr,[sp,#0xc]; strb wzr,[sp,#0x10]}`, `bl 0xabe2f38`, `[model+0x130]=x3`, vt `0xe891cb8`; единственный вызов — `0xabd985c` в fn `0xabd9694`; `0xab7c638` (slot 22) `ldr x8,[x0,#0x130]; add x0,x8,#8; b 0xac41948` → `0xac41868` (поиск контейнера) → `ldr x0,[x0]; ret`.
+- `Item+0xa8`/`+0xb0`: строка `"minecraft:totem_of_undying"` RVA `0x25dddf8`; единственный xref — `0xb9a3030..0xb9a3038` в статической инициализации `0xb99cf88` (`adrp x2,#0x25dd000; add x2,x2,#0xdf8; bl 0xe0909bc` — HashedString с хэшем `0x4f6f857bc820ff04`), это таблица HashedString, не конструктор Item; `HashedString` = hash + `std::string`, поэтому `Item+0xb0` — std::string имени (косвенное подтверждение, фикс `fd030bd`).
+- `sendPending 0xaaf80dc`: `ldr x8,[x0,#0x68]` в начале; на всех путях `str xzr,[x19,#0x68]` (`0xaaf812c`, `0xaaf8190`, `0xaaf81a4`) — очередь обнуляется; проверка `[mgr+0x68] == 0` в моде после оригинала тика корректна.
+- `MinecraftActivity.onNewIntent` обновляет `MINECRAFT_VERSION`; `applyAutoTotemPreference()` требует `manager.isModMenuEnabled && manager.resolveInbuiltModEnabled(AUTO_TOTEM,false)`, `isModMenuEnabled` по умолчанию true, `showEnabledOverlays` сбрасывает `AUTO_TOTEM` в false и вызывает `restorePersistedInbuiltModState` → `handleModToggle(modId,true)` при включённой префке — Java-обвязка включения логически связна (правок не требует).

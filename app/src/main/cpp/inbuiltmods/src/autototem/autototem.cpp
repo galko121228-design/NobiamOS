@@ -4,8 +4,9 @@
 // directly, it only builds a vanilla ItemStackRequestActionSwap (same recipe the UI handler at
 // 0xabaac54 uses) and hands it to the client ItemStackNetManager:
 //
-//   LocalPlayer::tick  (vtable slot 0x700/8 = 224, RVA 0x65424ec)
-//     original tick first  ->  ItemStackNetManagerClient::sendPending (0xaaf80dc)
+//   LocalPlayer::tick  (vtable slot 0xc8/8 = 25, RVA 0x6540bf4)
+//     original tick first  ->  ItemStackNetManagerClient::sendPending (0xaaf80dc) is called
+//     inside the original tick (0x65416bc), so the outgoing queue is drained every tick
 //     then, when the module is enabled:
 //       mgr = *(LocalPlayer + 0x9e8)
 //       skip unless mgr != 0, *(u8*)(mgr + 8) != 0 (the flag sendPending 0xaaf80dc
@@ -55,8 +56,10 @@
 namespace {
 
 constexpr const char *kLocalPlayerTypeName = "11LocalPlayer";
-constexpr size_t kLocalPlayerTickVtableSlot = 0x700 / sizeof(void *);  // 224
-constexpr uintptr_t kLocalPlayerTickRva = 0x65424ec;
+// LocalPlayer vtable slot 25 (0xc8/8) is LocalPlayer::tick at RVA 0x6540bf4.
+// Slot 0x700/8 (224) at 0x65424ec is setContainerManagerModel(shared_ptr), not the tick.
+constexpr size_t kLocalPlayerTickVtableSlot = 0xc8 / sizeof(void *);  // 25
+constexpr uintptr_t kLocalPlayerTickRva = 0x6540bf4;
 
 // 1.21.80 helper RVAs, all relative to the loaded libminecraftpe.so.
 constexpr uintptr_t kSlotInfoPayloadRva = 0xaaf23c8;  // copy net-id payload from stack+0x80
@@ -66,16 +69,18 @@ constexpr uintptr_t kFinishRva = 0xab0405c;           // endRequest + push to ou
 constexpr uintptr_t kAddActionRva = 0xab04094;        // addRequestAction wrapper (0xaaf82a4)
 constexpr uintptr_t kSwapFactoryRva = 0xabb2a0c;      // make_unique<ItemStackRequestActionSwap>
 
-// LocalPlayer::tick entry: sub sp, sp, #0x80; stp x29, x30, [sp, #0x50]; add x29, sp, #0x50;
-// stp x22, x21, [sp, #0x60]; stp x20, x19, [sp, #0x70]; mrs x22, tpidr_el0; mov x19, x0;
-// ldr x8, [x22, #0x28]; stur x8, [x29, #-8]; ldr x0, [x0, #0x9e8]; bl #0xaaf80dc; add x8, sp, #0x18
+// LocalPlayer::tick entry: str d8, [sp, #-0x70]!; stp x29, x30, [sp, #0x10];
+// add x29, sp, #0x10; stp x28, x27, [sp, #0x20]; stp x26, x25, [sp, #0x30];
+// stp x24, x23, [sp, #0x40]; stp x22, x21, [sp, #0x50]; stp x20, x19, [sp, #0x60];
+// sub sp, sp, #0x270; mrs x25, tpidr_el0; mov x19, x0; ldr x8, [x25, #0x28];
+// stur x8, [x29, #-0x20]; ldrb w8, [x0, #0xdc8]
 constexpr uint8_t kTickEntry[] = {
-    0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x05, 0xa9,
-    0xfd, 0x43, 0x01, 0x91, 0xf6, 0x57, 0x06, 0xa9,
-    0xf4, 0x4f, 0x07, 0xa9, 0x56, 0xd0, 0x3b, 0xd5,
-    0xf3, 0x03, 0x00, 0xaa, 0xc8, 0x16, 0x40, 0xf9,
-    0xa8, 0x83, 0x1f, 0xf8, 0x00, 0xf4, 0x44, 0xf9,
-    0xf2, 0xd6, 0x16, 0x95, 0xe8, 0x63, 0x00, 0x91,
+    0xe8, 0x0f, 0x19, 0xfc, 0xfd, 0x7b, 0x01, 0xa9,
+    0xfd, 0x43, 0x00, 0x91, 0xfc, 0x6f, 0x02, 0xa9,
+    0xfa, 0x67, 0x03, 0xa9, 0xf8, 0x5f, 0x04, 0xa9,
+    0xf6, 0x57, 0x05, 0xa9, 0xf4, 0x4f, 0x06, 0xa9,
+    0xff, 0xc3, 0x09, 0xd1, 0x59, 0xd0, 0x3b, 0xd5,
+    0xf3, 0x03, 0x00, 0xaa, 0x28, 0x17, 0x40, 0xf9,
 };
 
 constexpr uint8_t kSlotInfoPayloadEntry[] = {

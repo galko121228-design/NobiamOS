@@ -6,6 +6,39 @@ Ghidra VA = ELF RVA + `0x100000`; ниже все адреса — ELF RVA. По
 
 ## 1. Причина
 
+### E. Хук стоял не на той функции — ПОДТВЕРЖДЕНО, исправлено (главная причина, шаг 9)
+
+Мод хукал слот 224 (`0x700/8`, RVA `0x65424ec`) vtable `LocalPlayer` и считал его тиком.
+Дизассемблер показал, что это переопределение
+`LocalPlayer::setContainerManagerModel(std::shared_ptr<ContainerManagerModel>)`:
+`0x65424ec` вызывает базовый `Player::setContainerManagerModel 0xac8bde8` (в `0x6542598`),
+копирует `shared_ptr` `[x19+0x568]` через `0xac9dc34`, уведомляет `[x19+0x788]`
+(vtable+0x18); в `0xac8bde8` лежат строки `'Player.cpp'`,
+`'mContainerManagerSubscribers'`, `'void Player::setContainerManagerModel(...)'`.
+В обычной игре этот сеттер не вызывается каждый тик, поэтому после фиксов A/B `trySwapTotem`
+перестал запускаться и лог-панель была пуста. Почему раньше в логе была строка A: сеттер
+контейнера всё же вызывается при входе в мир/смене UI — тогда старый хук один раз срабатывал и
+из-за бага A писал `"No totem of undying found in inventory"`.
+
+Настоящий тик — слот 25 (`0xc8/8`), RVA `0x6540bf4` (размер `0xd50`):
+- пролог: `str d8,[sp,#-0x70]!; stp x29,x30,[sp,#0x10]; add x29,sp,#0x10; stp x28,x27,[sp,#0x20];
+  stp x26,x25,[sp,#0x30]; stp x24,x23,[sp,#0x40]; stp x22,x21,[sp,#0x50]; stp x20,x19,[sp,#0x60];
+  sub sp,sp,#0x270; mrs x25,tpidr_el0; mov x19,x0; ldr x8,[x25,#0x28]; stur x8,[x29,#-0x20];
+  ldrb w8,[x0,#0xdc8]` (48-байтный префикс встречается в бинарнике 1 раз);
+- цепочка базовых вызовов: `0x6540bf4` → `0x6540cb4: bl 0xac87ffc` (Player slot 25) →
+  `0xac8824c: bl 0xaecaf60` (Mob slot 25) → `0xaecafa4: bl 0xaf68c60` (Actor slot 25);
+- дренаж очереди запросов: `0x65416b8: ldr x0,[x19,#0x9e8]; 0x65416bc: bl 0xaaf80dc`
+  (`ItemStackNetManagerClient::sendPending`);
+- `x1` не используется как аргумент (первая запись в `x1` — `0x6540c90: mov x1,x0`), сигнатура
+  только `this`;
+- ранние выходы `0x6540c54`/`0x6540c60` → `0x65417bc` (эпилог) минуют `sendPending`; наш хук
+  вызывается на входе тика, вызывает оригинал и затем `trySwapTotem`.
+
+Исправление в `autototem.cpp`: `kLocalPlayerTickVtableSlot = 0xc8 / sizeof(void*)` (= 25),
+`kLocalPlayerTickRva = 0x6540bf4`, новый 48-байтный `kTickEntry`, обновлены комментарии.
+Остальные требования (fail closed, CAS, helpers до хука, оригинал всегда и один раз, 500 мс,
+finish на каждом пути, логи по смене состояния) сохранены.
+
 ### A. Тотем не распознавался — ПОДТВЕРЖДЕНО, исправлено
 
 `readStdString` в `autototem.cpp` читал long-строку libc++ `std::string` наоборот: считал,
@@ -88,8 +121,9 @@ offhand 34, слот 1), `SlotInfo`, payload `stack+0x80` (`0xaaf23c8`, `0xb9fa6
 
 | Что | RVA | Инструкции / факт |
 |---|---|---|
-| `LocalPlayer::tick` (vtable slot 224 = 0x700/8) | `0x65424ec` | `ldr x0,[x0,#0x9e8]; bl #0xaaf80dc` в начале; 48-байтный префикс сверяется при установке |
-| `PlayerInventory` / offhand / `Inventory` | `[self+0x580]`, `+0x18`, `+0xb8` | `0xac9a8b4`/`0xac49110`; `Inventory+0x140` — вектор `ItemStack` stride `0x98` (`0xaaef0dc`: `mov w9,#0x98; umaddl x0,w1,w9,x8`) |
+| `LocalPlayer::tick` (vtable slot 25 = `0xc8/8`) | `0x6540bf4` | пролог `str d8,[sp,#-0x70]! ...`; 48-байтный префикс сверяется при установке (уникален); `0x65416b8: ldr x0,[x19,#0x9e8]; 0x65416bc: bl 0xaaf80dc`; цепочка `0xac87ffc` → `0xaecaf60` → `0xaf68c60` |
+| Слот 224 = `setContainerManagerModel` (не тик) | `0x65424ec` | вызывает базовый `0xac8bde8` в `0x6542598`, копирует `shared_ptr [x19+0x568]`, уведомляет `[x19+0x788]`; строки `Player.cpp`/`mContainerManagerSubscribers` |
+| `PlayerInventory` / offhand / `Inventory` | `[self+0x580]`, `+0x18`, `+0xb8` | ctor `0xac48080`: `add x0,x20,#0x18; bl 0xb9f7ba0`, `[x20+0xb8]=Inventory*`; dtor `0xac480d8`; `0xac82340`/`0xac82360`; `Inventory+0x140` — вектор `ItemStack` stride `0x98` (`0xaaef0dc`: `mov w9,#0x98; umaddl x0,w1,w9,x8`) |
 | `Item` имя | `Item+0xb0` | `Item+0xa8` HashedString, `std::string` по `+0xb0`; строка `"minecraft:totem_of_undying"` в `.rodata` `0x25dddf8` |
 | libc++ `std::string` | `0x5397fac` / `0xe0907f4` | `ldp x10,x9,[x1,#8]; ldrb w8,[x1]; tst w8,#1; ...` (см. A) |
 | Флаг `mgr+8`, `mgr+9` | `0xaaf3514`, `0xaaf3bb0`, `0xaaf80dc` | `strb w3,[x0,#8]; strb w2,[x0,#9]`; `ldrb w0,[x0,#8]; ret`; `sendPending` при 0 удаляет очередь |
@@ -124,8 +158,11 @@ offhand 34, слот 1), `SlotInfo`, payload `stack+0x80` (`0xaaf23c8`, `0xb9fa6
    - 10 `Inventory container is not available yet`
    - 11 `Inventory vector is empty or invalid` / `Inventory vector is larger than 36 stacks`
    - 12 `Request guard was not activated`
-4. Комментарии в шапке и у SlotInfo приведены к проверенным фактам.
-5. Не менялись: порядок «оригинал тика первым и один раз», одна установка (мьютекс + CAS
+4. **E (шаг 9)**: точка хука — слот 25 (`0xc8/8`), RVA `0x6540bf4`, новый 48-байтный
+   `kTickEntry`; комментарии про тик и `sendPending` исправлены (раньше ошибочно указывали
+   слот 224 / `0x65424ec`).
+5. Комментарии в шапке и у SlotInfo приведены к проверенным фактам.
+6. Не менялись: порядок «оригинал тика первым и один раз», одна установка (мьютекс + CAS
    `g_installAttempted`), байт-верификация RVAs до хука (fail closed), отсутствие JNI/аллокаций/
    сканов в тике, один запрос за раз, кулдаун 500 мс, `finish` на каждом пути ошибки,
    отсутствие хранения игровых указателей между тиками.
@@ -151,6 +188,15 @@ Java-обёртка `AutoTotemMod.java` не менялась: включени�
 ## 4. Что не доказано
 
 - Вклад B в исходный симптом (`mgr+8 == 0` в реальной игре) — не подтверждён логом.
+- Не проверено на устройстве, что закрытый GlossHook (`libGlossHook.a`) корректно релоцирует
+  пролог `0x6540bf4` с pre-index инструкцией `str d8,[sp,#-0x70]!` (стандартное сохранение
+  callee-saved FP-регистра). При отказе `pl::memory::hook` вернёт ошибку, в логе будет
+  `Failed to install LocalPlayer::tick hook...`.
+- Ранние выходы тика `0x6540c54`/`0x6540c60` → `0x65417bc` минуют `sendPending`; если запрос уже
+  в очереди `[mgr+0x68]`, мод ждёт следующего полного тика (проверка `+0x68 == 0`) — безопасно.
+- `Item+0xb0` как std::string имени подтверждён косвенно: прямой xref строки
+  `"minecraft:totem_of_undying"` ведёт в статическую таблицу HashedString (`0xb99cf88`), а не в
+  конструктор Item; `HashedString` = hash + `std::string`.
 - Соответствие wire-`ContainerId 34` (offhand) обёртке id 1..4 в `handleItemStackResponse` и
   запись принятого ответа именно в `PlayerInventory+0x18` — не доказано (см. D); сам факт
   вызова `setItem` в backing-контейнер и backing id 1 = `Inventory*` — доказаны.
@@ -178,6 +224,9 @@ Java-обёртка `AutoTotemMod.java` не менялась: включени�
 
 - нет `AutoTotem hooked LocalPlayer::tick` → установка/версия (в логе будет `Failed to resolve…`,
   `did not match…`, `was already attempted…` или предупреждение Java о неподдерживаемой версии);
+- панель пуста при включённом в мире AutoTotem → либо хук не установился (смотреть фильтр `Всё`
+  и обычный logcat), либо logcat не читается на устройстве; при установленном хуке на тике мод
+  обязан хотя бы раз написать одно из состояний (0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12);
 - `No totem of undying found in inventory` при тотеме в инвентаре → A (не должно встречаться);
 - после `hooked` тишина или `flag +8 is off` → B;
 - `Sent swap request: …` есть, а тотем не переносится → C (сервер/состояние);
@@ -186,5 +235,5 @@ Java-обёртка `AutoTotemMod.java` не менялась: включени�
 
 ## 6. Сборка
 
-- Ветка `autototem-audit`, коммит после `fd030bd`.
+- Ветка `autototem-audit`, коммиты после `fd030bd` (последний — шаг 9: исправление точки хука).
 - Проверка: GitHub Actions `Android CI` на push ветки (должен быть зелёным).

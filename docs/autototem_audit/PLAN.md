@@ -69,5 +69,29 @@
 - [x] `LogPanel.show(this)` в `onResume`, `LogPanel.hide()` в `onPause`/`onDestroy`.
 - [x] REPORT/STATE обновлены; коммит `800bf9d` и push; `Android CI` зелёный (run 50950998026).
 
+## Шаг 9. Ручной ре-аудит после пустого лога LogPanel (без опоры на лог)
+- Причина изменения плана: после коммитов `60af448` (фиксы A/B) и `800bf9d` (LogPanel) пользователь
+  сообщил «Не работает(», а панель `LOG` показывает «Пока пусто» — лога с устройства нет, и по
+  логу нельзя различить A/B/C/D. Поэтому проведён повторный ручной реверс-аудит бинарника,
+  начиная с точки хука, и дозавершены проверки сущностей мода.
+- Вопрос: на той ли функции стоит хук (`LocalPlayer::tick`), и совпадают ли все сущности мода с
+  ванилью (Item name, ItemStack handle, PlayerInventory offhand, SlotInfo, ContainerId/слоты).
+- Где: `libminecraftpe.so` (LocalPlayer vtable `0xe624fa8`, `0x6540bf4`, `0x65424ec`,
+  `0xac8bde8`, `0xac87ffc`, `0xaecaf60`, `0xaf68c60`, `0xab7c4c8`, `0xabb25cc`, `0xac48080`),
+  `app/src/main/cpp/inbuiltmods/src/autototem/autototem.cpp`.
+- Доказательство: RVA + дизассемблер + цепочка вызовов — в `FINDINGS.md` §7.
+- [x] Установлено (ПОДТВЕРЖДЕНО): слот 224 (`0x700/8`, `0x65424ec`) — переопределение
+  `LocalPlayer::setContainerManagerModel(shared_ptr<ContainerManagerModel>)`, не тик; настоящий
+  тик — слот 25 (`0xc8/8`, `0x6540bf4`). Этим объясняется пустой лог: после фикса A сеттер
+  контейнера в обычной игре не вызывается.
+- [x] `autototem.cpp`: `kLocalPlayerTickVtableSlot = 0xc8/8`, `kLocalPlayerTickRva = 0x6540bf4`,
+  новый 48-байтный `kTickEntry` (пролог `str d8,[sp,#-0x70]! ...`), комментарии обновлены.
+- [x] Дозавершены проверки: цепочка тика `0x6540bf4` → `0xac87ffc` → `0xaecaf60` → `0xaf68c60`,
+  `sendPending` в тике `0x65416bc`; `PlayerInventory` ctor `0xac48080`/dtor `0xac480d8`
+  (`+0x18` embedded ItemStack, `+0xb8` Inventory*); `0xabb25cc`/`0xab7c4c8` SlotInfo;
+  HashedString-таблица `0xb99cf88`.
+- [ ] Коммит, push, зелёный `Android CI`, обновлённые FINDINGS/STATE/REPORT, тест пользователя.
+
 ## Журнал изменений плана
 - 2026-12-22: в шаг 4 добавлено уточнение D (разбор `0xaaf482c`, `0xac49110`, `0xac41868`, `0xaac25a4`, `0xaaf9288`) — причина: в исходном плане D был помечен как непрослеженный; после сжатия контекста найденные факты нужно было либо подтвердить, либо явно оставить как НЕ ДОКАЗАНО. Также в шаг 0 добавлена фиксация FINDINGS/STATE/REPORT.
+- 2026-12-22: добавлен шаг 9 (ручной ре-аудит после пустого лога LogPanel, без опоры на лог) — причина: после фиксов A/B лог-панель пуста, лога с устройства нет, различить A/B/C/D по логу нельзя; реверс-аудит показал, что хук стоит на `LocalPlayer::setContainerManagerModel` (слот 224, `0x65424ec`), а настоящий тик — слот 25 (`0x6540bf4`).
