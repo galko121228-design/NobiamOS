@@ -235,5 +235,6 @@ Java-обёртка `AutoTotemMod.java` не менялась: включени�
 
 ## 6. Сборка
 
-- Ветка `autototem-audit`, коммиты после `fd030bd` (последний — шаг 9: исправление точки хука).
-- Проверка: GitHub Actions `Android CI` на push ветки (должен быть зелёным).
+- Ветка `autototem-audit`, коммиты после `fd030bd` (шаг 9 — `523e632`: исправление точки хука).
+- Проверка: GitHub Actions `Android CI` на push ветки: `523e632` — success (run 50973402006,
+  https://github.com/galko121228-design/NobiamOS/actions/runs/50973402006).

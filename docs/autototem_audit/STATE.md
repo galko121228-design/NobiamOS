@@ -2,10 +2,12 @@
 
 - Ветка: `autototem-audit` (от `fd030bd`).
 - Коммиты: `60af448` (фиксы A/B, логи 0..12, docs), `7cbac11` (STATE), `800bf9d` (LogPanel +
-  MinecraftActivity + docs), `b60be4d` (STATE), далее — коммит шага 9 (исправление точки хука:
-  слот 25 / `0x6540bf4` + docs).
+  MinecraftActivity + docs), `b60be4d` (STATE), `523e632` (шаг 9: хук на слот 25 / `0x6540bf4` +
+  docs); далее — коммит обновления STATE.
 - Текущий шаг: Шаг 9 — ручной ре-аудит после пустого лога LogPanel. Код исправлен, docs
-  обновлены; выполняется коммит/push/`Android CI` и проверка пользователем на устройстве.
+  обновлены; `Android CI` на `523e632` зелёный (run 50973402006,
+  https://github.com/galko121228-design/NobiamOS/actions/runs/50973402006). Ожидается проверка
+  пользователем на устройстве.
 
 ## Сделано
 - PROMPT.md, PLAN.md, FINDINGS.md, REPORT.md, STATE.md; эталон `0xabaac54` и цепочка до `setItem`
@@ -42,9 +44,9 @@
   кулдаун 500 мс»).
 
 ## Следующее
-- Дождаться зелёного `Android CI` на коммите шага 9.
-- Пользователь ставит APK из зелёного CI и проверяет: `/give @s totem_of_undying 3`;
-  `/damage @s 100 entity_attack`; перезайти в мир; тотем из хотбара и из инвентаря; затем сервер.
+- Пользователь ставит APK из зелёного CI (`523e632`/run 50973402006) и проверяет:
+  `/give @s totem_of_undying 3`; `/damage @s 100 entity_attack`; перезайти в мир; тотем из
+  хотбара и из инвентаря; затем сервер.
 - Если снова нет результата/лога — снять `LOG`/logcat (`adb logcat -s LeviAutoTotem`) и при
   необходимости добавить резервный файловый лог (`filesDir`) и/или `--pid` в LogPanel.
 
