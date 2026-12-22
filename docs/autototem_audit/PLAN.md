@@ -57,7 +57,17 @@
 - Где: git, GitHub Actions, `docs/autototem_audit/REPORT.md`.
 - Доказательство: SHA коммита, ссылка/статус CI, REPORT.md.
 - [x] REPORT.md написан.
-- [~] Коммит и push ветки `autototem-audit`, проверка `Android CI`.
+- [x] Коммит и push `60af448`/`7cbac11`, `Android CI` зелёный (run 50938578972 / 50939542986).
+
+## Шаг 8. Встроенная logcat-панель (по запросу пользователя после «Не работает(»)
+- Причина изменения плана: пользователь не смог прислать лог, попросил добавить в проект
+  logcat-панель (`LogPanel.java`), закоммитить, запушить и собрать.
+- Где: `app/src/main/java/org/levimc/launcher/core/minecraft/LogPanel.java`,
+  `MinecraftActivity.kt` (`onResume`/`onPause`/`onDestroy`), `docs/autototem_audit/*`.
+- Доказательство: файл в проекте, вызовы в `MinecraftActivity.kt`, зелёный `Android CI`.
+- [x] `LogPanel.java` добавлен без изменений (как вложил пользователь).
+- [x] `LogPanel.show(this)` в `onResume`, `LogPanel.hide()` в `onPause`/`onDestroy`.
+- [x] REPORT/STATE обновлены; коммит и push; проверка `Android CI`.
 
 ## Журнал изменений плана
 - 2026-12-22: в шаг 4 добавлено уточнение D (разбор `0xaaf482c`, `0xac49110`, `0xac41868`, `0xaac25a4`, `0xaaf9288`) — причина: в исходном плане D был помечен как непрослеженный; после сжатия контекста найденные факты нужно было либо подтвердить, либо явно оставить как НЕ ДОКАЗАНО. Также в шаг 0 добавлена фиксация FINDINGS/STATE/REPORT.

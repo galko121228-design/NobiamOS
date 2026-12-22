@@ -190,6 +190,10 @@ class MinecraftActivity : MainActivity() {
             normalExitPrepared = false
             normalExitRestartScheduled = false
         }
+        // Floating LOG button (own-app logcat, no PC/root): shown over the game while resumed.
+        if (!isFinishing && !isDestroyed) {
+            LogPanel.show(this)
+        }
         MinecraftActivityState.onResumed(this)
 
         if (gameRuntimeStarted && !isFinishing) {
@@ -392,6 +396,7 @@ class MinecraftActivity : MainActivity() {
             prepareNormalExitCleanup()
             scheduleNormalExitProcessRestart()
         }
+        LogPanel.hide()
         MinecraftActivityState.onPaused(this)
         super.onPause()
     }
@@ -410,6 +415,7 @@ class MinecraftActivity : MainActivity() {
         MinecraftActivityState.onDestroyed(this)
         MinecraftLaunchSession.clear()
         stopInbuiltModServices()
+        LogPanel.hide()
         nametagOverlay?.hide()
         nametagOverlay = null
         NametagMod.setEnabled(false)

@@ -135,6 +135,19 @@ offhand 34, слот 1), `SlotInfo`, payload `stack+0x80` (`0xaaf23c8`, `0xb9fa6
 Java-обёртка `AutoTotemMod.java` не менялась: включение — пункт меню → `setEnabled(true)` →
 `nativeInit()` (профиль только 1.21.80) → `nativeSetEnabled(true)`.
 
+### Встроенная logcat-панель (диагностика на устройстве)
+
+- `app/src/main/java/org/levimc/launcher/core/minecraft/LogPanel.java` — файл пользователя
+  (кнопка `LOG` поверх игры, собственный logcat приложения без ПК и root).
+- `MinecraftActivity.kt`: `LogPanel.show(this)` в `onResume()` (если activity не завершается),
+  `LogPanel.hide()` в `onPause()` и `onDestroy()`.
+- Кнопка `LOG` появляется поверх игры (слева сверху, перетаскивается). Тап открывает панель:
+  фильтр `Тотем` (по умолчанию: строки с `AutoTotem`, `FATAL EXCEPTION`, `Fatal signal`,
+  `AndroidRuntime`) / `Всё`, кнопки `Копировать`, `Очистить`, `Закрыть`. Поток читает
+  `logcat -v threadtime`; буфер 600 строк (фильтр «Тотем» — 300), обновление раз в секунду.
+- Права в манифесте не добавлялись: читается logcat своего приложения (как в существующем
+  `LogcatOverlay`).
+
 ## 4. Что не доказано
 
 - Вклад B в исходный симптом (`mgr+8 == 0` в реальной игре) — не подтверждён логом.
@@ -151,7 +164,9 @@ Java-обёртка `AutoTotemMod.java` не менялась: включени�
 Сборка: APK из зелёного GitHub Actions (`Android CI`) для ветки `autototem-audit`.
 
 1. Зайти в мир (один игрок или сервер), включить AutoTotem в меню модов.
-2. Включить логи и смотреть тег `LeviAutoTotem` (logcat или встроенный лог).
+2. Логи: в игре нажать плавающую кнопку `LOG` (слева сверху), фильтр `Тотем` (или `Всё`) →
+   `Копировать` и прислать скопированный текст (тег `LeviAutoTotem`). На устройстве без ПК;
+   при желании — обычный `adb logcat -s LeviAutoTotem`.
 3. `/give @s totem_of_undying 3` — тотем должен сам перейти в offhand (слот щита).
 4. `/damage @s 100 entity_attack` — после срабатывания тотема следующий тотем должен снова
    встать в offhand.
