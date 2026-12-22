@@ -8,7 +8,8 @@
 //     original tick first  ->  ItemStackNetManagerClient::sendPending (0xaaf80dc)
 //     then, when the module is enabled:
 //       mgr = *(LocalPlayer + 0x9e8)
-//       skip unless mgr != 0, *(mgr + 8) != 0, *(mgr + 0x60) == 0, *(mgr + 0x68) == 0
+//       skip unless mgr != 0, *(u8*)(mgr + 8) != 0 (the flag sendPending 0xaaf80dc
+//       checks before draining the queue), *(mgr + 0x60) == 0, *(mgr + 0x68) == 0
 //       offhand stack = *(PlayerInventory + 0x580) + 0x18   (empty or not a totem?)
 //       search the 36 inventory stacks (Inventory + 0x140 vector, stride 0x98)
 //       find "totem_of_undying" by item name string (Item + 0xa8 HashedString -> +0xb0 string)
@@ -261,9 +262,11 @@ inline T load(const void *base, size_t offset) {
   return value;
 }
 
-// libc++ std::string (24 bytes): long form has the flag in bit 0 of the first word, data
-// pointer at +8 and size at +16; short form stores size << 1 in the first byte and characters
-// inline from +1.
+// libc++ std::string (24 bytes), verified against 0x5397fac / 0xe0907f4:
+//   ldp x10, x9, [x1, #8] ; ldrb w8, [x1] ; tst w8, #1 ; lsr x8, w8, #1
+//   csinc x1, x9, x1, ne ; csel x2, x8, x10, eq
+// short form: size = first >> 1, characters inline from +1.
+// long form:  flag in bit 0 of +0, size at +8, data pointer at +16.
 bool readStdString(const uint8_t *str, char *out, size_t cap) {
   if (cap == 0) return false;
   out[0] = '\0';
@@ -271,8 +274,8 @@ bool readStdString(const uint8_t *str, char *out, size_t cap) {
   const char *data;
   size_t len;
   if ((first & 1) != 0) {
-    const void *ptr = load<const void *>(str, 8);
-    len = load<size_t>(str, 16);
+    len = load<size_t>(str, 8);
+    const void *ptr = load<const void *>(str, 16);
     if (ptr == nullptr || len == 0 || len >= cap) return false;
     data = static_cast<const char *>(ptr);
   } else {
@@ -328,19 +331,41 @@ void setStateAndLog(int state, const char *message) {
   if (message != nullptr) LOGI("%s", message);
 }
 
+// Reason codes for the state-change log (one line per state change, tag LeviAutoTotem):
+//   0 no totem in inventory, 1 previous request still queued, 2 offhand already holds a
+//   totem, 3 swap action allocation failed, 4 request queued, 5 net manager send flag
+//   (mgr+8) is off, 6 no net manager, 7 request already open (mgr+0x60), 8 cooldown,
+//   9 no player inventory, 10 no inventory container, 11 unexpected inventory vector,
+//   12 request guard not active.
 void trySwapTotem(void *self) {
   const uintptr_t mgr = load<uintptr_t>(self, kPlayerItemStackNetManager);
-  if (mgr == 0) return;
-  if (load<uintptr_t>(reinterpret_cast<const void *>(mgr), 8) == 0) return;
-  // A request is already open, or a previous request has not been drained yet.
-  if (load<uintptr_t>(reinterpret_cast<const void *>(mgr), 0x60) != 0) return;
+  if (mgr == 0) {
+    setStateAndLog(6, "No ItemStackNetManagerClient yet");
+    return;
+  }
+  // 0xaaf3bb0 (vtable+0x10) = ldrb w0,[x0,#8] ; ret. sendPending (0xaaf80dc) tests this
+  // byte through the vtable and drops the outgoing queue when it is zero, so it must be
+  // read as a single byte (mgr+9 is always 1 from the constructor and must not leak in).
+  if (load<uint8_t>(reinterpret_cast<const void *>(mgr), 8) == 0) {
+    setStateAndLog(5, "ItemStackNetManagerClient cannot send requests (flag +8 is off)");
+    return;
+  }
+  // A request is already open.
+  if (load<uintptr_t>(reinterpret_cast<const void *>(mgr), 0x60) != 0) {
+    setStateAndLog(7, "A request is already open");
+    return;
+  }
+  // A previous request has not been drained by sendPending yet.
   if (load<uintptr_t>(reinterpret_cast<const void *>(mgr), 0x68) != 0) {
-    setStateAndLog(1, nullptr);
+    setStateAndLog(1, "Waiting for the previous request to be sent");
     return;
   }
 
   const uintptr_t playerInv = load<uintptr_t>(self, kPlayerInventory);
-  if (playerInv == 0) return;
+  if (playerInv == 0) {
+    setStateAndLog(9, "Player inventory is not available yet");
+    return;
+  }
   const uintptr_t offhandStack = playerInv + kPlayerInventoryOffhand;
   if (isTotemStack(reinterpret_cast<const void *>(offhandStack))) {
     setStateAndLog(2, "Offhand already holds a totem");
@@ -349,15 +374,21 @@ void trySwapTotem(void *self) {
 
   const uintptr_t inventory = load<uintptr_t>(reinterpret_cast<const void *>(playerInv),
                                               kPlayerInventoryContainer);
-  if (inventory == 0) return;
+  if (inventory == 0) {
+    setStateAndLog(10, "Inventory container is not available yet");
+    return;
+  }
   const uintptr_t begin = load<uintptr_t>(reinterpret_cast<const void *>(inventory),
                                           kInventoryItemsBegin);
   const uintptr_t end = load<uintptr_t>(reinterpret_cast<const void *>(inventory),
                                         kInventoryItemsEnd);
-  if (begin == 0 || end <= begin) return;
+  if (begin == 0 || end <= begin) {
+    setStateAndLog(11, "Inventory vector is empty or invalid");
+    return;
+  }
   size_t count = (end - begin) / kItemStackStride;
   if (count > kInventorySlots) {
-    LOGI("Unexpected inventory vector size: %" PRIuPTR " stacks", count);
+    setStateAndLog(11, "Inventory vector is larger than 36 stacks");
     return;
   }
 
@@ -377,12 +408,20 @@ void trySwapTotem(void *self) {
   }
 
   const uint64_t now = nowMs();
-  if (now < g_nextAllowedMs.load(std::memory_order_relaxed)) return;
+  if (now < g_nextAllowedMs.load(std::memory_order_relaxed)) {
+    setStateAndLog(8, "Cooldown between requests");
+    return;
+  }
 
   const uint8_t srcContainer =
       srcIndex < kHotbarSlots ? kContainerHotbar : kContainerInventory;
   const uint8_t srcSlot = static_cast<uint8_t>(srcIndex);
 
+  // SlotInfo fields mirror 0xabb25cc: containerId (+0) and rawId (+4) come from the
+  // container model description (rawId is 0 for the player inventory/offhand models,
+  // see 0xabe7e90/0xab7c4c8: str wzr,[sp,#0xc]), hasValue (+8) is the description byte
+  // (also 0), slot (+0xc) is getSlotOffset()+index, and the net-id payload (+0x10..+0x23,
+  // ending in the -1/no-id variant tag at +0x20) is built by 0xaaf23c8 from stack+0x80.
   SlotInfo src{};
   src.containerId = srcContainer;
   src.slot = srcSlot;
@@ -401,6 +440,7 @@ void trySwapTotem(void *self) {
   if (guard.active == 0) {
     // Should not happen: we checked *(mgr+0x60) == 0 above. Finish to be safe.
     g_finish(&guard);
+    setStateAndLog(12, "Request guard was not activated");
     return;
   }
 
