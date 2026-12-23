@@ -5,7 +5,7 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: MIRROR FIX (GHOST + DESTINATION) WRITTEN, WAITING FOR CI + IN-GAME TEST
+## Status: MIRROR FIX v2 (LOCALPLAYER OFFHAND SETTER) WRITTEN, WAITING FOR CI + IN-GAME TEST
 - [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
       0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
 - [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
@@ -39,10 +39,13 @@
 - [x] «Тотем ставится только при открытии инвентаря»: тот же корень (зеркало не узнаёт
       назначение: слот-инфы ответа применяются лишь к моделям экрана, которых при закрытом
       экране нет; флаг mgr+8 == 1 у пользователя — запрос уходит и принимается, EVIDENCE §9).
-      Фикс: applyMirror() после OK зеркалит назначение через игру — offhand через
-      Player::setOffhandSlot 0xac9c694 (ветка flag!=0 → 0xaf736f4 → PlayerInventory
-      vt+0x68(slot 1, stack), локально), hotbar через Inventory::setItem 0xac7c368 — и
-      затем чистит источник; перезапись запрещена, если слот назначения не Empty/Totem.
+      Фикс v1 (8a05d02, базовый Player::setOffhandSlot 0xac9c694) — тест в игре: фантома
+      нет, но тотем в руке без открытия инвентаря не появлялся: базовый метод пишет storage
+      без события экипировки. Фикс v2: LocalPlayer::setOffhandSlot 0x654933c (vtable-слот 80:
+      0xac9c694 + PlayerEventCoordinator::sendPlayerItemEquipped 0xab5408c — событие
+      обновляет видимую руку; тот же путь, что при локальной экипировке через экран).
+      Hotbar — Inventory::setItem 0xac7c368 с src-стеком; перезапись запрещена, если слот
+      назначения не Empty/Totem.
 - [ ] CI зелёный? (сборка — только через GitHub Actions, локально нет NDK/g++)
 - [ ] Тест фиксов в игре (чек-лист EVIDENCE §10: тотем сразу в левой руке без открытия
       инвентаря; пустой слот-источник; предмет кладётся/выбрасывается; повторные
@@ -62,9 +65,11 @@
   setOffhand) и оба HashedString верифицируются по entry-байтам/хэшу; любое несовпадение →
   fail closed.
 - Зеркало ответа (applyMirror на OK, game thread): назначение (offhand через
-  Player::setOffhandSlot 0xac9c694 при флаге mgr!=0; hotbar через Inventory::setItem
-  0xac7c368) → очистка источника через Inventory::setItem(src, EMPTY_ITEM); слот
-  назначения трогается только пока он Empty (уже Totem — не трогаем; иное — выходим).
+  LocalPlayer::setOffhandSlot 0x654933c = vtable-слот 80: базовый 0xac9c694 при флаге
+  mgr!=0 пишет локально + sendPlayerItemEquipped обновляет руку; hotbar через
+  Inventory::setItem 0xac7c368) → очистка источника через Inventory::setItem(src,
+  EMPTY_ITEM); слот назначения трогается только пока он Empty (уже Totem — не трогаем;
+  иное — выходим).
 - Логи: хуки → срабатывание → запрос (cid, slot, netId, requestId) → статус ответа
   (OK/ERROR/timeout, retry N/2, giving up) → «Mirrored ... into the offhand/hotbar slot» →
   «Cleared the ghost totem ...».

@@ -207,26 +207,40 @@
   назначение (§8 закрыл только источник), ни очистку источника. Открытие инвентаря
   пересоздаёт экранные модели и синхронизирует зеркало с сервером — «тотем сам ставится».
 - **Фикс — зеркалирование назначения через игру** (симметрично §8), до очистки источника:
-  - **Player::setOffhandSlot = 0xac9c694** `(Player*, ItemStack const&)`, entry-байты:
-    `fd7bbba9 fc6701a9 fd030091 f85f02a9 f65703a9 f44f04a9 ffc307d1 59d03bd5` (32 байта).
-    - `ldr x0,[x0,#0x9e8]` (mgr) → vt+0x10 (флаг +8); `tbnz w0,#0` → 0xac9c754:
-      0xaf736f4(player, stack) = `mov w2,#1; b 0xaf732e0`; в 0xaf732e0 финал —
-      `PlayerInventory vt+0x68(slot=1, stack)` (0xaf73594..0xaf735ac): локальная запись
-      offhand, запрос не строится.
-    - Ветка флага 0 (0xac9c6dc), наоборот, строит новый запрос (NetworkItemStackDescriptor
-      0xb9d10c0 и т.д.) → мод вызывает setter только при флаге != 0.
-    - Вызовы: 0x6549380 (LocalPlayer-обёртка 0x654933c: сравнить с текущим offhand через
-      getOffhandSlot + 0xba00838 → setOffhandSlot → обновление модели vt+0x740 + 0xab5408c)
-      и 0x9504744 (обработчик серверного применения). Это легальный локальный путь
-      применения offhand-назначения, без сети.
+  - **v1 (коммит 8a05d02) — НЕДОСТАТОЧЕН, тест в игре**: фантом исчез (логика applyMirror
+    прошла до конца — источник очищен), но тотем в руке без открытия инвентаря так и не
+    появлялся. Причина: мод звал **базовый** `Player::setOffhandSlot 0xac9c694` напрямую —
+    он пишет offhand в PlayerInventory, но не рассылает событие «экипировка изменена»,
+    поэтому видимая модель руки не обновлялась до пересинхронизации экраном.
+  - **vtable-семейство setOffhandSlot (слот 80 = 0x280)** — CONFIRMED по релокациям+RTTI:
+    - `0x654933c` — **LocalPlayer** (vtable 0xe624fa8, typeinfo `11LocalPlayer`),
+      entry-байты: `ff0303d1 fd7b09a9 fd430291 f6570aa9 f44f0ba9 56d03bd5 f40301aa c81640f9`
+      (32 байта). Тело: сравнить новый стак с текущим offhand (`getOffhandSlot 0xaf736fc`
+      + `0xba00838`; равен → выход) → `0xac9c694` → если стак непустой: координатор
+      `player vt+0x740` → **`sendPlayerItemEquipped` 0xab5408c** (RTTI-лямбда
+      `PlayerEventCoordinator::sendPlayerItemEquipped::$_51`, vtable std::function
+      0xe8905c0; диспетчер 0xab4f26c; копия ItemInstance через 0xb9f5aa0, деструктор
+      0xb9dd744, слот = 1). Прямых BL нет — только vtable-слот (вызов виртуальный).
+    - `0x9504720` — **ServerPlayer** (vtable 0xe7dc0b8) и **SimulatedPlayer** (0xe7d8a98),
+      тот же слот 80: `0xac9c694` → `0x8e8038c(0x77, player)` → `[player+0x1d0] vt+0x9d8`
+      (рассылка ActorEvent 0x77 клиентам). Серверный путь, не наш.
+    - Вывод: слот 80 — виртуальный `setOffhandSlot`, и у LocalPlayer он ДОПОЛНИТЕЛЬНО
+      рассылает sendPlayerItemEquipped — это ровно путь игры при локальной экипировке
+      тотема через экран инвентаря (рука обновляется мгновенно).
+  - **Фикс v2**: мод зовёт **LocalPlayer::setOffhandSlot 0x654933c** (сигнатура та же
+    `(player, ItemStack const&)`, проверка флага mgr+8 != 0 сохранена — внутри он всё равно
+    дойдёт до 0xac9c694, чья ветка флага 1 = локальная запись
+    0xac9c754 → 0xaf736f4 → 0xaf732e0 → PlayerInventory vt+0x68(slot=1, stack), без
+    построения запроса; ветка флага 0 строит новый запрос — не вызываем).
   - **Назначение в hotbar (cid 28, slot=selected)**: Inventory::setItem thunk 0xac7c368
     (vt+0x68, тот же, что в §8) с src-стеком вместо EMPTY_ITEM.
 - Мод: sendRequest запоминает {playerInv, inventory, srcSlot, dstContainer, dstSlot}; на OK
   applyMirror(): 1) назначение — offhand: если getOffhandSlot() сейчас Empty и флаг mgr != 0
-  → g_setOffhand(self, srcStack); hotbar: если слот назначения сейчас Empty →
-  g_setItem(dst, srcStack); если назначение уже Totem (экран был открыт) — не трогаем;
-  если там что-то другое — оба слота не трогаем; 2) источник — g_setItem(src, EMPTY_ITEM).
-  Всё под теми же проверками идентичности playerInv/inventory и границ вектора.
+  → g_setOffhand(self, srcStack) [= LocalPlayer::setOffhandSlot 0x654933c]; hotbar: если
+  слот назначения сейчас Empty → g_setItem(dst, srcStack); если назначение уже Totem
+  (экран был открыт) — не трогаем; если там что-то другое — оба слота не трогаем; 2) источник
+  — g_setItem(src, EMPTY_ITEM). Всё под теми же проверками идентичности playerInv/inventory
+  и границ вектора.
 
 ## 10. Что проверяется ТОЛЬКО в игре (после сборки CI)
 

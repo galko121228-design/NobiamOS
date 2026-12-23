@@ -46,11 +46,16 @@
 //   inventory") and the source kept a ghost totem. Both sides are now mirrored through the
 //   game's own setters, guarded so that an already applied (screen open) or changed slot is
 //   never overwritten:
-//   * destination offhand (cid 34, slot 1): Player::setOffhandSlot 0xac9c694. Its
-//     server-auth branch (manager flag +8 == 1) jumps to 0xac9c754 -> 0xaf736f4
-//     (mov w2,#1; b 0xaf732e0) which ends in PlayerInventory vt+0x68(slot=1, stack) - a
-//     local write only, no request is built (that is the flag == 0 branch). The game's own
-//     server-apply handler 0x9504720 calls the same function.
+//   * destination offhand (cid 34, slot 1): LocalPlayer::setOffhandSlot 0x654933c - the
+//     vtable slot 80 (0x280) override of the LocalPlayer 0xe624fa8 vtable. It compares with
+//     the current offhand, calls the base Player::setOffhandSlot 0xac9c694 (whose
+//     server-auth branch, manager flag +8 == 1, jumps to 0xac9c754 -> 0xaf736f4 -> 0xaf732e0
+//     ending in a local PlayerInventory vt+0x68(slot=1, stack) write, no request built) and
+//     then fires PlayerEventCoordinator::sendPlayerItemEquipped (vt+0x740, 0xab5408c) when
+//     the new stack is non-empty - the event that refreshes the visible hand. Calling only
+//     the base 0xac9c694 writes the storage but skips the event, so the totem stayed
+//     invisible until the inventory screen resynced the models. This is exactly the path
+//     the game itself takes when the player equips the offhand locally.
 //   * destination hotbar slot (cid 28, slot = selected 0..8): Inventory::setItem 0xac7c368.
 //   * source slot: cleared through Inventory::setItem(slot, ItemStack::EMPTY_ITEM): thunk
 //     0xac7c368 (vtable+0x68) tail-calls vtable+0x70 (impl 0xac7c378), which validates the
@@ -111,7 +116,8 @@ constexpr uintptr_t kAddActionRva = 0xab04094;    // addRequestAction wrapper
 constexpr uintptr_t kSlotInfoPayloadRva = 0xaaf23c8; // copy net-id payload from stack+0x80
 constexpr uintptr_t kStackNetIdRva = 0xb9fa624;   // add x0, x0, #0x80 ; ret
 constexpr uintptr_t kSetItemThunkRva = 0xac7c368; // Inventory vtable+0x68: setItem(slot, stack)
-constexpr uintptr_t kSetOffhandRva = 0xac9c694;   // Player::setOffhandSlot(player, ItemStack const&)
+constexpr uintptr_t kSetOffhandRva = 0x654933c;   // LocalPlayer::setOffhandSlot (vtable slot 80):
+                                                  // base 0xac9c694 + sendPlayerItemEquipped event
 constexpr uintptr_t kEmptyItemRva = 0xecb0518;   // ItemStack::EMPTY_ITEM (runtime-constructed)
 constexpr uintptr_t kItemStackVtableRva = 0xe982d28; // vtable stored by the ItemStack copy ctor
 
@@ -222,14 +228,13 @@ constexpr uint8_t kSetItemEntry[] = {
     0x04, 0x39, 0x40, 0xf9, 0x80, 0x00, 0x1f, 0xd6,
 };
 
-// Player::setOffhandSlot 0xac9c694: stp x29,x30,[sp,#-0x50]!; stp x28,x25,[sp,#0x10]; mov x29,sp;
-// stp x24,x23,[sp,#0x20]; stp x22,x21,[sp,#0x30]; stp x20,x19,[sp,#0x40]; sub sp,sp,#0x1f0;
-// mrs x25,tpidr_el0
+// LocalPlayer::setOffhandSlot 0x654933c: sub sp,sp,#0xc0; stp x29,x30,[sp,#0x90]; add x29,sp,#0x90;
+// stp x22,x21,[sp,#0xa0]; stp x20,x19,[sp,#0xb0]; mrs x22,tpidr_el0; mov x20,x1; ldr x8,[x22,#0x28]
 constexpr uint8_t kSetOffhandEntry[] = {
-    0xfd, 0x7b, 0xbb, 0xa9, 0xfc, 0x67, 0x01, 0xa9,
-    0xfd, 0x03, 0x00, 0x91, 0xf8, 0x5f, 0x02, 0xa9,
-    0xf6, 0x57, 0x03, 0xa9, 0xf4, 0x4f, 0x04, 0xa9,
-    0xff, 0xc3, 0x07, 0xd1, 0x59, 0xd0, 0x3b, 0xd5,
+    0xff, 0x03, 0x03, 0xd1, 0xfd, 0x7b, 0x09, 0xa9,
+    0xfd, 0x43, 0x02, 0x91, 0xf6, 0x57, 0x0a, 0xa9,
+    0xf4, 0x4f, 0x0b, 0xa9, 0x56, 0xd0, 0x3b, 0xd5,
+    0xf4, 0x03, 0x01, 0xaa, 0xc8, 0x16, 0x40, 0xf9,
 };
 
 // 1.21.80 layouts.
@@ -664,10 +669,14 @@ void applyMirror(void *self) {
     const autototem::StackKind kind = classifyStack(offhand, false).kind;
     if (kind == autototem::StackKind::Empty) {
       const uintptr_t mgr = load<uintptr_t>(self, kPlayerItemStackNetManager);
-      // Player::setOffhandSlot 0xac9c694 writes the offhand locally only through its
-      // server-auth branch (manager flag +8 != 0, 0xac9c754 -> 0xaf736f4 -> 0xaf732e0,
-      // finally PlayerInventory vt+0x68(slot 1, stack)). With the flag off it would build
-      // a new request instead - never take that path.
+      // LocalPlayer::setOffhandSlot 0x654933c = the game's own local equip path: it calls
+      // the base Player::setOffhandSlot 0xac9c694 and then fires
+      // PlayerEventCoordinator::sendPlayerItemEquipped, which refreshes the visible hand
+      // (calling only the base writes the storage but nothing updates until the inventory
+      // screen resyncs). The base writes the offhand locally only through its server-auth
+      // branch (manager flag +8 != 0, 0xac9c754 -> 0xaf736f4 -> 0xaf732e0, finally
+      // PlayerInventory vt+0x68(slot 1, stack)); with the flag off it would build a new
+      // request instead - never take that path.
       if (g_setOffhand != nullptr && mgr != 0 &&
           load<uint8_t>(reinterpret_cast<const void *>(mgr), kMgrSendFlag) != 0) {
         g_setOffhand(self, src);
