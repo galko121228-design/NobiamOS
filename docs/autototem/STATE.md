@@ -5,7 +5,7 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: MIRROR FIX v2 (LOCALPLAYER OFFHAND SETTER) WRITTEN, WAITING FOR CI + IN-GAME TEST
+## Status: MIRROR FIX v3 (VISIBLE-HAND CACHE +0xc70) WRITTEN, WAITING FOR CI + IN-GAME TEST
 - [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
       0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
 - [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
@@ -46,6 +46,17 @@
       обновляет видимую руку; тот же путь, что при локальной экипировке через экран).
       Hotbar — Inventory::setItem 0xac7c368 с src-стеком; перезапись запрещена, если слот
       назначения не Empty/Totem.
+- [x] v2 в игре: фантома нет, НО рука без инвентаря не обновилась → найден настоящий
+      механизм видимой руки: LocalPlayer::tick каждое обновление (блок 0x65411d0..0x654129c)
+      сравнивает кэш видимой руки Player+0xc70 с getOffhandSlot (operator!= 0xba007fc) и при
+      отличии копирует инвентарный стак в кэш (ItemStack::operator= 0xb9dd710) + нотифай
+      0x8e9a3c4(..., slot=1, containerId=0x77). Первая рука рендерит из ЭТОГО кэша, а не из
+      инвентаря. Блок стоит ЗА гейтами 0x6540c50/0xc5c (presence-check'и, при неудаче выход
+      на 0x65417bc) — без открытого экрана кэш не обновляется вообще. Этим объясняются и v1,
+      и v2: инвентарь писался, а кэш — нет; инвентарь при открытии показывал тотем,
+      потому что экран читает инвентарь/ресинк контейнеров.
+      Фикс v3: applyMirror после записи инвентаря сам копирует свежий getOffhandSlot в
+      +0xc70 через 0xb9dd710 (ровно шаг тика; только для dst=offhand).
 - [ ] CI зелёный? (сборка — только через GitHub Actions, локально нет NDK/g++)
 - [ ] Тест фиксов в игре (чек-лист EVIDENCE §10: тотем сразу в левой руке без открытия
       инвентаря; пустой слот-источник; предмет кладётся/выбрасывается; повторные
@@ -66,13 +77,15 @@
   fail closed.
 - Зеркало ответа (applyMirror на OK, game thread): назначение (offhand через
   LocalPlayer::setOffhandSlot 0x654933c = vtable-слот 80: базовый 0xac9c694 при флаге
-  mgr!=0 пишет локально + sendPlayerItemEquipped обновляет руку; hotbar через
+  mgr!=0 пишет локально; hotbar через
   Inventory::setItem 0xac7c368) → очистка источника через Inventory::setItem(src,
   EMPTY_ITEM); слот назначения трогается только пока он Empty (уже Totem — не трогаем;
-  иное — выходим).
+  иное — выходим) → для offhand: копия свежего getOffhandSlot в кэш видимой руки
+  Player+0xc70 через ItemStack::operator= 0xb9dd710 (тот же шаг, что делает тик в
+  0x65411d0; тик сам не может — блок за гейтами экрана, STATE выше).
 - Логи: хуки → срабатывание → запрос (cid, slot, netId, requestId) → статус ответа
   (OK/ERROR/timeout, retry N/2, giving up) → «Mirrored ... into the offhand/hotbar slot» →
-  «Cleared the ghost totem ...».
+  «Cleared the ghost totem ...» → «Refreshed the offhand hand cache ...».
 
 ## Next
 1. push ветки `autototem-rebuild`, дождаться Android CI (native core tests + APK).

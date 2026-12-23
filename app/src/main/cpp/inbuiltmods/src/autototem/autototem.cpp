@@ -118,6 +118,8 @@ constexpr uintptr_t kStackNetIdRva = 0xb9fa624;   // add x0, x0, #0x80 ; ret
 constexpr uintptr_t kSetItemThunkRva = 0xac7c368; // Inventory vtable+0x68: setItem(slot, stack)
 constexpr uintptr_t kSetOffhandRva = 0x654933c;   // LocalPlayer::setOffhandSlot (vtable slot 80):
                                                   // base 0xac9c694 + sendPlayerItemEquipped event
+constexpr uintptr_t kStackAssignRva = 0xb9dd710;  // ItemStack::operator=(ItemStack const&):
+                                                  // copies the body and the +0x80 net-id tail
 constexpr uintptr_t kEmptyItemRva = 0xecb0518;   // ItemStack::EMPTY_ITEM (runtime-constructed)
 constexpr uintptr_t kItemStackVtableRva = 0xe982d28; // vtable stored by the ItemStack copy ctor
 
@@ -173,6 +175,14 @@ constexpr uint8_t kGetOffhandEntry[] = {
     0x08, 0x00, 0x40, 0xf9, 0x21, 0x00, 0x80, 0x52,
     0x02, 0x21, 0x40, 0xf9, 0xfd, 0x7b, 0xc1, 0xa8,
     0x40, 0x00, 0x1f, 0xd6,
+};
+
+// ItemStack::operator= 0xb9dd710: stp x29,x30,[sp,#-0x20]!; stp x20,x19,[sp,#0x10];
+// mov x29,sp; mov x19,x1; mov x20,x0 (then copies body + net-id tail, returns dst in x0)
+constexpr uint8_t kStackAssignEntry[] = {
+    0xfd, 0x7b, 0xbe, 0xa9, 0xf4, 0x4f, 0x01, 0xa9,
+    0xfd, 0x03, 0x00, 0x91, 0xf3, 0x03, 0x01, 0xaa,
+    0xf4, 0x03, 0x00, 0xaa,
 };
 
 // isItem 0xb9e2b60: stp x29,x30,[sp,#-0x20]!; ...; tbz w2,#0 ...
@@ -248,6 +258,13 @@ constexpr size_t kItemStackStride = 0x98;
 constexpr size_t kItemStackHandle = 0x08;            // handle -> [handle] = Item*
 constexpr size_t kItemStackCount = 0x22;             // u8 count (verified: setCount 0xb9fc20c)
 constexpr size_t kItemStackNetIdOffset = 0x80;       // net-id payload tail
+// Visible-hand caches that LocalPlayer::tick keeps in sync with the inventory
+// (0x65411d0: compare getOffhandSlot with the cache, copy on change via operator=).
+// The first-person hand renders from these caches, not from the inventory, and the
+// tick block that maintains them only runs behind screen-presence gates
+// (0x6540c50/0xc5c exit to 0x65417bc when no screen is open).
+constexpr size_t kOffhandCacheOffset = 0xc70;        // ItemStack offhand cache
+constexpr size_t kMainhandCacheOffset = 0xd08;       // ItemStack mainhand cache
 
 // ItemStackNetManagerClient fields (verified via its ctor 0xaaf47a8 -> 0xaaf3514 and the
 // request pipeline): +0x08 u8 send flag, +0x60 current request, +0x68 outgoing queue.
@@ -322,6 +339,7 @@ using SlotInfoPayloadFn = void (*)(void *, void *);
 using StackNetIdFn = void *(*)(void *);
 using SetItemFn = void (*)(void *, int32_t, const void *);
 using SetOffhandFn = void (*)(void *, const void *);
+using StackAssignFn = void (*)(void *dst, const void *src);
 
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_initialized{false};
@@ -341,6 +359,7 @@ SlotInfoPayloadFn g_slotInfoPayload = nullptr;
 StackNetIdFn g_stackNetId = nullptr;
 SetItemFn g_setItem = nullptr;
 SetOffhandFn g_setOffhand = nullptr;
+StackAssignFn g_stackAssign = nullptr;
 const void *g_emptyItem = nullptr;     // ItemStack::EMPTY_ITEM, constructed by static init
 uintptr_t g_itemStackVtable = 0;      // the vtable pointer of a constructed ItemStack
 const void *g_totemHashString = nullptr;
@@ -626,9 +645,12 @@ void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
 // but without an open inventory screen no container model ever applies the response slot
 // infos, so the client-side mirror learns neither about the destination (the totem is only
 // seen after the inventory is opened) nor about the emptied source slot (a ghost totem).
-// Mirror both ends through the game's own setters. Fail closed: every pointer is
-// re-validated, the destination is only filled while it is still Empty (exactly what the
-// Place action required) and the source is only cleared while it still mirrors the totem.
+// Mirror both ends through the game's own setters, then refresh the Player+0xc70
+// visible-hand cache (the first-person hand renders from it; see step 3 below - the
+// tick block that normally maintains the cache is skipped while no screen is open).
+// Fail closed: every pointer is re-validated, the destination is only filled while it is
+// still Empty (exactly what the Place action required) and the source is only cleared
+// while it still mirrors the totem.
 void applyMirror(void *self) {
   const MirrorApply mirror = g_mirror;
   g_mirror = MirrorApply{};
@@ -671,12 +693,12 @@ void applyMirror(void *self) {
       const uintptr_t mgr = load<uintptr_t>(self, kPlayerItemStackNetManager);
       // LocalPlayer::setOffhandSlot 0x654933c = the game's own local equip path: it calls
       // the base Player::setOffhandSlot 0xac9c694 and then fires
-      // PlayerEventCoordinator::sendPlayerItemEquipped, which refreshes the visible hand
-      // (calling only the base writes the storage but nothing updates until the inventory
-      // screen resyncs). The base writes the offhand locally only through its server-auth
-      // branch (manager flag +8 != 0, 0xac9c754 -> 0xaf736f4 -> 0xaf732e0, finally
-      // PlayerInventory vt+0x68(slot 1, stack)); with the flag off it would build a new
-      // request instead - never take that path.
+      // PlayerEventCoordinator::sendPlayerItemEquipped. The base writes the offhand locally
+      // only through its server-auth branch (manager flag +8 != 0, 0xac9c754 -> 0xaf736f4
+      // -> 0xaf732e0, finally PlayerInventory vt+0x68(slot 1, stack)); with the flag off it
+      // would build a new request instead - never take that path. (The equipped event does
+      // NOT refresh the visible hand: the hand renders from the Player+0xc70 cache, which
+      // is mirrored separately below.)
       if (g_setOffhand != nullptr && mgr != 0 &&
           load<uint8_t>(reinterpret_cast<const void *>(mgr), kMgrSendFlag) != 0) {
         g_setOffhand(self, src);
@@ -711,6 +733,27 @@ void applyMirror(void *self) {
   // 2) Source: clear the ghost totem (the server already moved it out of this slot).
   g_setItem(reinterpret_cast<void *>(mirror.inventory), mirror.srcSlot, empty);
   LOGI("Cleared the ghost totem from the client-side source slot %d", mirror.srcSlot);
+
+  // 3) Offhand case only: refresh the visible-hand cache (Player+0xc70) with the stack
+  // that is now in the inventory. LocalPlayer::tick maintains this cache itself
+  // (0x65411d0: compare getOffhandSlot with the cache via operator!=, copy on change
+  // through ItemStack::operator= 0xb9dd710, then notify), but that block is only reached
+  // behind screen-presence gates at 0x6540c50/0xc5c - with no screen open it is skipped
+  // entirely (exit to 0x65417bc), so the cache would stay stale until the inventory is
+  // opened. The first-person hand renders from this cache, which is exactly why the
+  // equip only became visible after opening the inventory. Replicating the tick's own
+  // cache update here (dst=x0, src=x1) keeps the hand in sync immediately; the next
+  // gated tick either re-derives the same value or, if it runs, sees cache == inventory
+  // and does nothing.
+  if (mirror.dstContainer == autototem::kContainerOffhand && g_stackAssign != nullptr) {
+    const void *fresh = g_getOffhand(self);
+    if (fresh != nullptr) {
+      g_stackAssign(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(self) +
+                                             kOffhandCacheOffset),
+                    fresh);
+      LOGI("Refreshed the offhand hand cache from the inventory");
+    }
+  }
 }
 
 void tickHook(void *self) {
@@ -997,9 +1040,12 @@ bool installHooks() {
       kSetItemThunkRva, kSetItemEntry, sizeof(kSetItemEntry), "Inventory setItem");
   const uintptr_t setOffhandAddr = verifyHelper(
       kSetOffhandRva, kSetOffhandEntry, sizeof(kSetOffhandEntry), "Player offhand setter");
+  const uintptr_t stackAssignAddr = verifyHelper(
+      kStackAssignRva, kStackAssignEntry, sizeof(kStackAssignEntry), "ItemStack assign");
   if (responseAddr == 0 || getOffhandAddr == 0 || getSelectedAddr == 0 || isItemAddr == 0 ||
       placeFactoryAddr == 0 || payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 ||
-      finishAddr == 0 || addAddr == 0 || setItemAddr == 0 || setOffhandAddr == 0) {
+      finishAddr == 0 || addAddr == 0 || setItemAddr == 0 || setOffhandAddr == 0 ||
+      stackAssignAddr == 0) {
     return false;
   }
   // ItemStack::EMPTY_ITEM lives in a zero-filled data page and is constructed by static
@@ -1054,6 +1100,7 @@ bool installHooks() {
   g_placeFactory = reinterpret_cast<PlaceFactoryFn>(placeFactoryAddr);
   g_setItem = reinterpret_cast<SetItemFn>(setItemAddr);
   g_setOffhand = reinterpret_cast<SetOffhandFn>(setOffhandAddr);
+  g_stackAssign = reinterpret_cast<StackAssignFn>(stackAssignAddr);
   g_emptyItem = reinterpret_cast<const void *>(emptyItemAddr);
   g_itemStackVtable = base + kItemStackVtableRva;
 

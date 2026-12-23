@@ -262,3 +262,36 @@
   ответа (OK/ERROR/timeout + retry) → «Mirrored the totem from slot N into the offhand
   slot» / «... into hotbar slot M» → «Cleared the ghost totem from the client-side source
   slot N».
+
+## 11. Видимая рука = кэш Player+0xc70 (разбор LocalPlayer::tick, фикс v3)
+
+- **Гейты в начале тика**: 0x6540c50 `bl 0xc40b27c; tbz w0,#0, 0x65417bc`;
+  0x6540c5c `bl 0xc3d2e94; tbz w0,#0, 0x65417bc`. Обе функции — presence-check
+  (soondool-lookup, хэш 0x48f5d1e7) в `[x0+8]`; неудача → выход на 0x65417bc, минуя
+  ВСЁ обновление кэшей рук (0x6540d00..0x654129c). Без открытого экрана блок не выполняется.
+- **Кэш offhand Player+0xc70**: блок 0x65411d0..0x654129c — `bl 0xaf736fc` (getOffhandSlot,
+  x20), `x21 = x19+0xc70`, `0xba007fc(x21, x20)` (operator!=, проверено дизасмом), при
+  равенстве — выход 0x654129c; при отличии:
+  - `0xb9dd710(x21, x20)` = ItemStack::operator= (dst=x0, src=x1; тело + хвост net-id
+    +0x80 через 0xaaf2530; пролог-дизасм: stp/stp/mov x19,x1/mov x20,x0/bl 0xb9f5934/bl
+    0xaaf2530/ret);
+  - `x1 = 0xaf62f68(x19)` (геттер контекста через хэш-таблицу в [player+0x10], хэш
+    0xfc0dbbb5);
+  - `0x8e9a3c4(sp+0x48, x1, x2=x20, w3=1, w4=0, w5=0x77)` — строит MobEquipmentPacket
+    (vtable 0xe791c58) и диспетчеризует локально; затем деструкторы членов пакета
+    (+0x40 vt+0x88, +0x50/+0x60 id=-1, +0x70 флаг, +0x80).
+- **Главную руку тик кэширует аналогично**: Player+0xd08 (стак) и +0xda0 (u32 slot);
+  нотифай с (slot=w21, w4=[x19+0xda0], w5=w20).
+- **Почему v1/v2 не работали**: инвентарь писался корректно (фантом исчез, инвентарь при
+  открытии показывал тотем), но first-person рука читает кэш +0xc70, а не инвентарь; кэш
+  же не обновлялся, т.к. блок тика за гейтами. sendPlayerItemEquipped (v2) событие
+  экипировки видимую руку не обновляет — v2 не дал эффекта.
+- **Фикс v3** (applyMirror шаг 3, только dst=offhand): после зеркалирования инвентаря —
+  `g_stackAssign(self+0xc70, g_getOffhand(self))` через 0xb9dd710. Точная репликация шага
+  тика без нотифая (современный ClientNetworkHandler всё равно игнорирует MobEquipmentPacket,
+  слот 60 = ret-стаб). Entry-валидация kStackAssignEntry (20 байт пролога), fail closed.
+  Главный кэш +0xd08 не трогается (жалоб на фантом в главной руке не было).
+- **Что проверять в игре (дополнение к §10)**: тотем в левой руке появляется СРАЗУ после
+  срабатывания, без открытия инвентаря; исчезновение потраченного тотема из руки тоже
+  незамедлительное; лог «Refreshed the offhand hand cache from the inventory» при каждом
+  зеркалировании.
