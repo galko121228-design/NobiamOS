@@ -339,3 +339,89 @@
   создание запроса, drain, ответ сервера; heartbeat 1 Гц в тик-хуке с состоянием
   экран-гейтов тика (0xc40b27c/0xc3d2e94 от player+8: оба вызываются с x0=player+8,
   чистые hash-lookup по реестру, безопасно звать; оба 1 = гейтнутый блок тика работает).
+
+
+## 13. v6 провален в игре: сервер отклоняет запрос при закрытом экране — CONFIRMED
+
+Тест v6 (коммит a3b7d13, CI зелёный) в игре: «Не работает». При закрытом инвентаре
+запрос уходит (drain выполняется — лог «drained to the server»), но ответа OK нет:
+сервер Bedrock отклоняет ItemStackRequest к InventoryContainer, когда у клиента
+не открыт экран инвентаря. Подтверждение — заметки baritone-bedrock (DEVELOPMENT.md
+§26.60): «49/50 requests rejected without the screen; mirror the inventory-key
+handler: send InteractPacket action 6 with the player's runtime id. The server then
+opens the client inventory».
+
+Вывод: единственный надёжный путь — открывать инвентарь тем же путём, что кнопка
+инвентаря, переносить тотем, закрывать. Прямой вызов openInventory у ClientInstance
+не подходит (клиентская UI-логика, не сетевой путь).
+
+## 14. Открытие/закрытие инвентаря самим модом — CONFIRMED (v7)
+
+### 14.1 Открытие: inventory-key handler 0x5ef60ac(CI, 0)
+Полный дизасм 0x5ef60ac..0x5ef6298:
+- `x0 = CI` (ClientInstance), `w1` сохраняется в w20 и используется ТОЛЬКО в
+  транспортной ветке (0x5ef620c: `mov w1,w20; bl 0x59d74c0`) — в нашем пути не нужен,
+  передаём 0.
+- Проверки: `CI vt[0x108]` (0x5f0f440, getLocalPlayer) — null → выход; `CI vt[0x5c0]`
+  (0x5f1ca44, сложный предикат «можно действовать»; внутри — CI vt[0x5e8]=0x5f1d888 =
+  `ldrb w8,[x0,#0x5c0]; cset w0,eq` и вызовы контроллеров через CI vt[0x828]) —
+  bit0=0 → выход; `0xac90450(player)` (true ⇔ [player+0x568]==0 && 0xaf7f398==0 &&
+  (mgr==0 || 0xaaf3b9c(mgr)==0)) — false → выход.
+- Транспорт: `0xaf63090(player)` → если не 0 (в транспорте), CI vt[0x618], затем
+  vt[0x988] — у пешего игрока ветка 0x5ef6198 НЕ выполняется.
+- Отправка: id = `0xaf62f68(target)`; `0x8e7d9d4(&pkt, /*action*/6, id, zeroVec3)`,
+  zeroVec3 = [base+0xeb68068] (GOT addend 0x3179690, байты
+  `0000000000000000000000000000803f`); sender = `CI vt[0xa48]` = 0x5f2a594
+  (`ldr x0,[x0,#0xd0]; ret`); `sender->vt[0x18](&pkt)`.
+- Сервер отвечает ContainerOpenPacket → обработчик 0x67144b8 (LegacyClientNetworkHandler
+  vt+0x258) создаёт HudContainerManagerModel и ставит его в [player+0x568].
+- Entry-байты (48): ff 03 03 d1 fd 7b 08 a9 fd 03 02 91 f7 4b 00 f9 f6 57 0a a9
+  f4 4f 0b a9 57 d0 3b d5 f4 03 01 2a e8 16 40 f9 f3 03 00 aa a8 83 1f f8 08 00 40 f9.
+- CI у игрока: `[player+0xc40]` (подтверждено чтением в 0x654261c и 0x654267c).
+  Рантайм-валидация CI: vtable CI должна иметь [0x108]=base+0x5f0f440 и
+  [0xa48]=base+0x5f2a594 (entry-байты 16 и 8 соответственно).
+
+### 14.2 Закрытие: LocalPlayer vt[0x700] = 0x65424ec
+Слот +0x700 подтверждён через RELA addrpoint LocalPlayer 0xe624fa8: +0x700 [224] →
+0x65424ec (+0x708 → 0x654a7d8; +0x710 → 0x654922c — соседние не наши).
+Полный дизасм 0x65424ec:
+- `g_drain([player+0x9e8])` (та же sendPending 0xaaf80dc);
+- `0xac9dc34(player, sp+0x18)` — копия shared_ptr из [player+0x568]/[+0x570];
+- id = `model->vt[0x10]()` (ContainerManagerModel::getContainerId, [+0x50]);
+- `0x8ebcd84(&pkt, id, 0xf7, 0)` — ContainerClosePacket(type 0xf7);
+- `[player+0x788]->vt[0x18](&pkt)` — dispatch слушателю;
+- `0xac8bde8(player)` — обнуляет [player+0x568]/[+0x570] (релиз control block) и
+  нотифает UI-контроллер [player+0x578] (экран закрывается).
+Сигнатура `void f(void* player)`; обёртка 0x654261c(player, id) не нужна (она для
+серверного ContainerClosePacket: [player+0xda4]=id, [player+0xda5]=1, CI vt[0x648]).
+Entry-байты (32): ff 03 02 d1 fd 7b 05 a9 fd 43 01 91 f6 57 06 a9 f4 4f 07 a9
+56 d0 3b d5 f3 03 00 aa c8 16 40 f9.
+
+### 14.3 Модель контейнера в [player+0x568]
+- `0xac9d548(player)` = `[player+0x568] != 0` — «экран контейнера открыт»;
+  `0xac9d558(player, id)` = model && model->vt[0x20]() == id — совпадение типа.
+- ContainerManagerModel: containerId u8 @ +0x50 (геттер vt+0x10 = 0xabd8c1c,
+  сеттер vt+0x18 = 0xabd8c24 `strb w1,[x0,#0x50]; ret`); тип u8 @ +0x51
+  (геттер vt+0x20 = 0xabd8c2c `ldrb w0,[x0,#0x51]; ret`; сеттер vt+0x28 = 0xabd8c34
+  `strb w1,[x0,#0x51]` + assert через 0xaaec520 при [+0x58]==0).
+- HudContainerManagerModel (инвентарь игрока): vtable addrpoint 0xe8954d0, typeinfo
+  0xe895f80, name @0x2d2e764, ctor 0xabde8f8 задаёт тип 0x1f (`mov w1,#0x1f; blr vt+0x28`).
+  ChestContainerManagerModel addrpoint 0xe52bfd0 — другой тип.
+- Чтение в моде: `[player+0x568]` напрямую (load), тип — u8 @ model+0x51 после
+  isReadable(model). Инвентарь игрока ⇔ тип 0x1f.
+
+### 14.4 Правила владения экраном (v7)
+- `g_ownedManager` = модель, появившаяся в [player+0x568] ПОСЛЕ нашего открытия
+  (до него 0). Закрываем экран вызовом 0x65424ec ТОЛЬКО если текущая модель
+  == g_ownedManager (сравнение перед вызовом; смена модели = не трогаем).
+- Если [player+0x568] != 0 ещё ДО нашего открытия — экран пользовательский:
+  тип 0x1f → только перенос, ничего не открываем/не закрываем; тип != 0x1f
+  (сундук/печь/меню) → ждём, ничего не шлём.
+- Таймаут kStepTimeoutMs=1000 на каждый шаг (открытие, settle+send, ответ);
+  при disable мода свой экран закрывается.
+
+### 14.5 Что проверяется только в игре
+- Приходит ли ContainerOpenPacket после InteractPacket action 6 на целевом сервере
+  и ставится ли модель +0x568 (лог «container opened by the server»).
+- Флаг mgr+8 при открытом экране (sendRequest Busy-ретраи до таймаута).
+- Мелькание экрана (ожидаемо ~5-8 тиков; скрытие — следующий шаг, п.4 плана).

@@ -36,16 +36,26 @@
 //   addAction 0xab04094 (the action must land in the request vector request+0x30/+0x38) ->
 //   finish 0xab0405c (queue @ mgr+0x68). The pending window is NOT cleared after "Sent":
 //   handleItemStackResponse 0xaaf877c (hooked) records result u8 @+0x00 / requestId u32 @+0x10
-//   of every response element (stride 0x30); on an error or a kResponseTimeoutMs timeout the
+//   of every response element (stride 0x30); on an error or a kStepTimeoutMs step timeout the
 //   request is repeated at most kMaxRetries times.
 //
-// Mirror fix: the slot infos of an ItemStackResponse are only applied to container models
-//   registered in the request context (mgr+0x38) - while no inventory screen is open there
-//   are none, so after an accepted Place the client-side mirror reflected neither side of
-//   the move: the destination stayed empty ("the totem is only placed after opening the
-//   inventory") and the source kept a ghost totem. Both sides are now mirrored through the
-//   game's own setters, guarded so that an already applied (screen open) or changed slot is
-//   never overwritten:
+// v7 server-authorized transfer: the server rejects inventory ItemStackRequests while no
+//   inventory screen is open (49/50, see docs/autototem/EVIDENCE.md §14), so the refill now
+//   runs a state machine in the tick: with no container screen open it opens the player
+//   inventory exactly like the inventory key does (0x5ef60ac: InteractPacket action 6,
+//   the server answers ContainerOpenPacket which installs HudContainerManagerModel type
+//   0x1f at [player+0x568]), waits kContainerSettleTicks, re-plans, sends the Place,
+//   then closes ONLY the screen it opened itself (LocalPlayer vt[0x700] = 0x65424ec:
+//   ContainerClosePacket + clear [player+0x568/+0x570] + UI notify). A screen the USER
+//   opened (inventory or any other container) is never opened or closed by the mod; into a
+//   foreign container (chest/furnace) nothing is ever sent.
+//
+// Mirror fix (v3, kept as a guarded fallback): the slot infos of an ItemStackResponse are
+//   only applied to container models registered in the request context (mgr+0x38). With the
+//   mod-opened screen the inventory model applies the response itself; the mirror below
+//   still covers the case where the model did not (and the user-opened-screen path where
+//   the response may race the model setup). It mirrors both ends through the game's own
+//   setters, guarded so that an already applied or changed slot is never overwritten:
 //   * destination offhand (cid 34, slot 1): LocalPlayer::setOffhandSlot 0x654933c - the
 //     vtable slot 80 (0x280) override of the LocalPlayer 0xe624fa8 vtable. It compares with
 //     the current offhand, calls the base Player::setOffhandSlot 0xac9c694 (whose
@@ -101,6 +111,7 @@ constexpr const char *kLocalPlayerTypeName = "11LocalPlayer";
 // Vtable slots of LocalPlayer (RTTI "11LocalPlayer").
 constexpr size_t kTickVtableSlot = 0xc8 / sizeof(void *);        // 25
 constexpr size_t kActorEventVtableSlot = 0x230 / sizeof(void *); // 70
+constexpr size_t kCloseVtableSlot = 0x700 / sizeof(void *);      // 224: close container screen
 
 // 1.21.80 RVAs (file offsets) relative to the loaded libminecraftpe.so.
 constexpr uintptr_t kTickRva = 0x6540bf4;         // LocalPlayer::tick
@@ -292,8 +303,72 @@ constexpr uint8_t kScreenGate2Entry[] = {
     0xea, 0xaa, 0xb2, 0x72, 0x2b, 0xa1, 0x43, 0xa9,
 };
 
+// ---------------------------------------------------------------------------
+// v7: server-authorized container access. The server rejects ItemStackRequests aimed at the
+// InventoryContainer while no inventory screen is open (baritone note, 49/50), so the mod
+// opens the player's inventory the same way the inventory key does, transfers, then closes
+// the screen it opened through the game's own close routine.
+//   0x5ef60ac  inventory key handler: checks CI vt[0x108] (local player), CI vt[0x5c0],
+//              0xac90450(player) (no container manager, no pending request), then builds
+//              InteractPacket(action=6, runtimeId) and sends it via CI vt[0xa48] (sender)
+//              -> sender vt[0x18]. The server answers with ContainerOpenPacket, which
+//              installs the player's HudContainerManagerModel at [player+0x568].
+//   0x65424ec  LocalPlayer vtable +0x700 (close): drains the item-stack queue, sends
+//              ContainerClosePacket (id = model->vt[0x10](), type 0xf7) via
+//              [player+0x788]->vt[0x18], then 0xac8bde8 clears [player+0x568/+0x570] and
+//              notifies the UI controller [player+0x578] (the screen closes).
+// ---------------------------------------------------------------------------
+constexpr uintptr_t kOpenInventoryRva = 0x5ef60ac;    // inventory key handler
+constexpr uintptr_t kCloseInventoryRva = 0x65424ec;   // LocalPlayer::closeContainer (vt +0x700)
+constexpr uintptr_t kCiGetLocalPlayerRva = 0x5f0f440; // ClientInstance vt +0x108
+constexpr uintptr_t kCiSenderGetterRva = 0x5f2a594;   // ClientInstance vt +0xa48
+
+// Inventory key handler 0x5ef60ac: sub sp,sp,#0xc0; stp x29,x30,[sp,#0x80]; add x29,sp,#0x80;
+// str x23,[sp,#0x90]; stp x22,x21,[sp,#0xa0]; stp x20,x19,[sp,#0xb0]; mrs x23,tpidr_el0;
+// mov w20,w1; ldr x8,[x23,#0x28]; mov x19,x0; stur x8,[x29,#-8]; ldr x8,[x0]; ldr x8,[x8,#0x108]
+constexpr uint8_t kOpenInventoryEntry[] = {
+    0xff, 0x03, 0x03, 0xd1, 0xfd, 0x7b, 0x08, 0xa9,
+    0xfd, 0x03, 0x02, 0x91, 0xf7, 0x4b, 0x00, 0xf9,
+    0xf6, 0x57, 0x0a, 0xa9, 0xf4, 0x4f, 0x0b, 0xa9,
+    0x57, 0xd0, 0x3b, 0xd5, 0xf4, 0x03, 0x01, 0x2a,
+    0xe8, 0x16, 0x40, 0xf9, 0xf3, 0x03, 0x00, 0xaa,
+    0xa8, 0x83, 0x1f, 0xf8, 0x08, 0x00, 0x40, 0xf9,
+};
+
+// LocalPlayer close routine 0x65424ec (vtable +0x700): sub sp,sp,#0x80; stp x29,x30,[sp,#0x50];
+// add x29,sp,#0x50; stp x22,x21,[sp,#0x60]; stp x20,x19,[sp,#0x70]; mrs x22,tpidr_el0;
+// mov x19,x0; ldr x8,[x22,#0x28]; stur x8,[x29,#-8]; ldr x0,[x0,#0x9e8]
+constexpr uint8_t kCloseInventoryEntry[] = {
+    0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x05, 0xa9,
+    0xfd, 0x43, 0x01, 0x91, 0xf6, 0x57, 0x06, 0xa9,
+    0xf4, 0x4f, 0x07, 0xa9, 0x56, 0xd0, 0x3b, 0xd5,
+    0xf3, 0x03, 0x00, 0xaa, 0xc8, 0x16, 0x40, 0xf9,
+};
+
+// ClientInstance::getLocalPlayer 0x5f0f440 (vtable +0x108): sub sp,sp,#0x50; stp x29,x30,[sp,#0x30];
+// add x29,sp,#0x30; str x19,[sp,#0x40]; mrs x19,tpidr_el0; add x1,x0,#0x158; ldr x8,[x19,#0x28]
+constexpr uint8_t kCiGetLocalPlayerEntry[] = {
+    0xff, 0x43, 0x01, 0xd1, 0xfd, 0x7b, 0x03, 0xa9,
+    0xfd, 0xc3, 0x00, 0x91, 0xf3, 0x23, 0x00, 0xf9,
+};
+
+// ClientInstance::getSender 0x5f2a594 (vtable +0xa48): ldr x0,[x0,#0xd0]; ret
+constexpr uint8_t kCiSenderGetterEntry[] = {
+    0x00, 0x68, 0x40, 0xf9, 0xc0, 0x03, 0x5f, 0xd6,
+};
+
 // 1.21.80 layouts.
 constexpr size_t kPlayerItemStackNetManager = 0x9e8; // ItemStackNetManagerClient*
+constexpr size_t kPlayerContainerManager = 0x568;    // shared_ptr<ContainerManagerModel> raw ptr
+                                                     // (control block @ +0x570); isContainerOpen
+                                                     // 0xac9d548 = (ptr != 0)
+constexpr size_t kPlayerClientInstance = 0xc40;      // ClientInstance* (read by 0x654261c)
+constexpr size_t kContainerModelTypeOffset = 0x51;   // u8 container type id (getter 0xabd8c2c:
+                                                     // ldrb w0,[x0,#0x51]; setter 0xabd8c34)
+constexpr uint8_t kInventoryContainerType = 0x1f;    // HudContainerManagerModel (ctor 0xabde8f8
+                                                     // calls vt[0x28](this, 0x1f))
+constexpr size_t kCiGetLocalPlayerSlot = 0x108;      // ClientInstance vtable -> 0x5f0f440
+constexpr size_t kCiSenderGetterSlot = 0xa48;        // ClientInstance vtable -> 0x5f2a594
 constexpr size_t kPlayerInventory = 0x580;           // PlayerInventory*
 constexpr size_t kPlayerInventorySelected = 0x10;   // u32 selected hotbar slot 0..8
 constexpr size_t kPlayerInventoryContainer = 0xb8;   // Inventory*
@@ -317,6 +392,10 @@ constexpr size_t kMainhandCacheOffset = 0xd08;       // ItemStack mainhand cache
 // not enough (verified by v3: the hand stayed empty until the inventory was opened).
 constexpr size_t kPlayerEventListener = 0x788;        // event listener object
 constexpr size_t kEventListenerDispatchSlot = 0x18;   // its vtable slot for event dispatch
+constexpr size_t kPlayerUiController = 0x578;         // screen UI controller: notified by
+                                                     // 0xac8bde8 when the manager clears;
+                                                     // when null that path asserts, so the
+                                                     // mod never closes without it
 constexpr size_t kEventBufferSize = 0x98;             // ctor writes up to +0x93, no dtor needed
 constexpr int32_t kOffhandEventContainerId = 0x77;   // "offhand" container id in the event
 // LocalPlayer::tick runs its screen gates on player+8 (the gates resolve components in
@@ -342,7 +421,8 @@ constexpr size_t kMaxResponses = 64;
 
 constexpr int kActorEventTotem = 0x41;
 constexpr uint64_t kPendingWindowMs = 1000;   // wait for the server's slot update after the event
-constexpr uint64_t kResponseTimeoutMs = 2500; // wait for the ItemStackResponse after "Sent"
+constexpr uint64_t kStepTimeoutMs = 1000;     // v7: one timeout per refill step (open, settle, response)
+constexpr uint64_t kGiveUpBackoffMs = 1000;   // pause after the retry budget is exhausted
 constexpr uint64_t kCooldownMs = 400;        // pause between accepted requests
 constexpr uint64_t kIdleScanMs = 200;         // idle refill checks (no activation window open)
 constexpr uint64_t kRetryDelayMs = 250;       // pause before a retry
@@ -403,6 +483,8 @@ using EventCtorFn = void (*)(void *eventOut, void *ctx, const void *stack, int32
 using EventDispatchFn = void (*)(void *listener, void *event);
 using DrainFn = void (*)(void *mgr);
 using ScreenGateFn = int (*)(void *playerGateContext);
+using OpenInventoryFn = void (*)(void *clientInstance, int mode);  // 0x5ef60ac (inventory key)
+using CloseInventoryFn = void (*)(void *player);                    // 0x65424ec (vt +0x700)
 
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_initialized{false};
@@ -428,6 +510,9 @@ EventCtorFn g_eventCtor = nullptr;
 DrainFn g_drain = nullptr;
 ScreenGateFn g_screenGate1 = nullptr;
 ScreenGateFn g_screenGate2 = nullptr;
+OpenInventoryFn g_openInventory = nullptr;
+CloseInventoryFn g_closeInventory = nullptr;
+uintptr_t g_base = 0;                  // image base of libminecraftpe.so (tickTarget - kTickRva)
 const void *g_emptyItem = nullptr;     // ItemStack::EMPTY_ITEM, constructed by static init
 uintptr_t g_itemStackVtable = 0;      // the vtable pointer of a constructed ItemStack
 const void *g_totemHashString = nullptr;
@@ -447,6 +532,33 @@ uint64_t g_nextIdleScanMs = 0;
 uint64_t g_lastHeartbeatMs = 0;              // 1 Hz diagnostic heartbeat stamp
 int g_lastLoggedState = -1;
 bool g_selectedTotemSeen = false;         // selected slot held a totem during this window
+
+// v7 refill state machine (game-thread only). The tick hook drives it:
+//   Scan             - plan and decide (activation window / idle scan); with a Place plan:
+//                      no container -> open the inventory via 0x5ef60ac (InteractPacket
+//                      action 6); user-owned inventory (type 0x1f) -> transfer directly;
+//                      any other container (chest/furnace) -> wait without touching it
+//   Opening          - the open packet was sent; wait for the server's ContainerOpenPacket to
+//                      install the player's HudContainerManagerModel (type 0x1f) at +0x568
+//   ContainerWait    - our inventory model is installed: wait kContainerSettleTicks, re-plan,
+//                      send the Place request (a Busy send is retried until the step deadline)
+//   AwaitingResponse - Place request in flight; wait for handleItemStackResponse, then mirror
+//                      and close our own screen (kStepTimeoutMs per step)
+// g_ownedManager is the container model the mod's OWN open request installed; only that screen
+// is ever closed by the mod (LocalPlayer vt[0x700] = 0x65424ec). A user-opened inventory is
+// never opened/closed by the mod.
+enum class RefillPhase : uint8_t {
+  Scan = 0,
+  Opening = 1,
+  ContainerWait = 2,
+  AwaitingResponse = 3,
+};
+enum class SendOutcome : uint8_t { Sent, Busy, Failed };
+RefillPhase g_phase = RefillPhase::Scan;
+uintptr_t g_ownedManager = 0;
+uint64_t g_stepDeadlineMs = 0;
+int g_containerTicks = 0;
+bool g_attemptActivation = false;  // current attempt started inside an activation window
 
 // The source and destination of the last sent Place request, for the client-side mirror fix
 // (see applyMirror). Game-thread only, like the rest of the transient state.
@@ -566,15 +678,21 @@ void failAttempt(uint64_t now, const char *why) {
   g_inFlightId.store(0, std::memory_order_release);
   if (g_retryCount > kMaxRetries) {
     g_activationUntilMs.store(0, std::memory_order_relaxed);
+    g_attemptActivation = false;
     g_mirror = MirrorApply{};
-    LOGE("Giving up after %d retries: %s", g_retryCount, why);
+    g_nextAllowedMs = now + kGiveUpBackoffMs;
+    LOGE("t=%llu Giving up after %d retries: %s", (unsigned long long)now, g_retryCount, why);
     return;
   }
-  LOGE("Request failed (%s), retry %d/%d", why, g_retryCount, kMaxRetries);
+  LOGE("t=%llu Request failed (%s), retry %d/%d", (unsigned long long)now, why, g_retryCount,
+       kMaxRetries);
   g_nextAllowedMs = now + kRetryDelayMs;
-  // Keep the activation window open for the retry.
+  // Keep the activation window open for the retry: re-arm it if it expired during the attempt
+  // (a main-hand refill must still target the main hand on the retry).
   const uint64_t act = g_activationUntilMs.load(std::memory_order_relaxed);
-  if (act != 0 && act < now + kPendingWindowMs / 2) {
+  if (g_attemptActivation && act == 0) {
+    g_activationUntilMs.store(now + kPendingWindowMs, std::memory_order_relaxed);
+  } else if (act != 0 && act < now + kPendingWindowMs / 2) {
     g_activationUntilMs.store(now + kPendingWindowMs / 2, std::memory_order_relaxed);
   }
 }
@@ -584,6 +702,7 @@ void succeed(uint64_t now) {
   g_retryCount = 0;
   g_activationUntilMs.store(0, std::memory_order_relaxed);
   g_selectedTotemSeen = false;
+  g_attemptActivation = false;
   g_nextAllowedMs = now + kCooldownMs;
 }
 
@@ -600,28 +719,33 @@ void resetTransientState() {
   g_lastLoggedState = -1;
   g_selectedTotemSeen = false;
   g_mirror = MirrorApply{};
+  g_phase = RefillPhase::Scan;
+  g_ownedManager = 0;
+  g_stepDeadlineMs = 0;
+  g_containerTicks = 0;
+  g_attemptActivation = false;
 }
 
-void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
-                 uintptr_t itemsBegin, const void *offhand, uintptr_t playerInv) {
+SendOutcome sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
+                        uintptr_t itemsBegin, const void *offhand, uintptr_t playerInv) {
   const uintptr_t mgr = load<uintptr_t>(self, kPlayerItemStackNetManager);
   if (mgr == 0) {
     setStateAndLog(6, "No ItemStackNetManagerClient yet");
-    return;
+    return SendOutcome::Busy;
   }
   // 0xaaf3bb0 (vtable+0x10) = ldrb w0,[x0,#8] ; ret. sendPending (0xaaf80dc) tests this byte
   // through the vtable and drops the outgoing queue when it is zero.
   if (load<uint8_t>(reinterpret_cast<const void *>(mgr), kMgrSendFlag) == 0) {
     setStateAndLog(5, "ItemStackNetManagerClient cannot send requests (flag +8 is off)");
-    return;
+    return SendOutcome::Busy;
   }
   if (load<uintptr_t>(reinterpret_cast<const void *>(mgr), kMgrCurrentRequest) != 0) {
     setStateAndLog(7, "A request is already open");
-    return;
+    return SendOutcome::Busy;
   }
   if (load<uintptr_t>(reinterpret_cast<const void *>(mgr), kMgrQueue) != 0) {
     setStateAndLog(13, "The outgoing request queue is not drained yet");
-    return;
+    return SendOutcome::Busy;
   }
 
   SlotInfo src{};
@@ -639,7 +763,7 @@ void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
                               : g_getSelected(reinterpret_cast<void *>(playerInv));
   if (dstStack == nullptr) {
     setStateAndLog(14, "Destination stack is unavailable");
-    return;
+    return SendOutcome::Busy;
   }
   g_slotInfoPayload(src.payload, g_stackNetId(const_cast<void *>(srcStack)));
   g_slotInfoPayload(dst.payload, g_stackNetId(const_cast<void *>(dstStack)));
@@ -650,14 +774,15 @@ void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
     // Should not happen: *(mgr+0x60) == 0 was checked above. Finish to be safe.
     g_finish(&guard);
     setStateAndLog(12, "Request guard was not activated");
-    return;
+    failAttempt(now, "the request guard was not activated");
+    return SendOutcome::Failed;
   }
   const uintptr_t request =
       load<uintptr_t>(reinterpret_cast<const void *>(mgr), kMgrCurrentRequest);
   if (request == 0) {
     g_finish(&guard);
     failAttempt(now, "beginRequest produced no request object");
-    return;
+    return SendOutcome::Failed;
   }
   const int32_t requestId = load<int32_t>(reinterpret_cast<const void *>(request),
                                           kRequestIdOffset);
@@ -669,7 +794,7 @@ void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
   if (action.action == nullptr) {
     g_finish(&guard);
     failAttempt(now, "the place factory failed");
-    return;
+    return SendOutcome::Failed;
   }
   g_addAction(&guard, &action);
   action.action = nullptr;  // moved into the request by 0xab04094
@@ -682,15 +807,15 @@ void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
 
   if (!added) {
     failAttempt(now, "addRequestAction rejected the action");
-    return;
+    return SendOutcome::Failed;
   }
   if (requestId == 0) {
     failAttempt(now, "the request id could not be read");
-    return;
+    return SendOutcome::Failed;
   }
 
   g_inFlightId.store(requestId, std::memory_order_release);
-  g_inFlightDeadlineMs = now + kResponseTimeoutMs;
+  g_inFlightDeadlineMs = now + kStepTimeoutMs;
   g_nextAllowedMs = now + kCooldownMs;
   g_lastLoggedState = 4;
   // Remember both ends of the move: once the server accepts the request, the client-side
@@ -721,6 +846,7 @@ void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
     LOGI("t=%llu request #%d drained to the server (the gated tick drain did not run)",
          (unsigned long long)now, requestId);
   }
+  return SendOutcome::Sent;
 }
 
 // Game-thread only, after an OK ItemStackResponse for our Place: the server moved the totem,
@@ -875,108 +1001,119 @@ void applyMirror(void *self) {
   }
 }
 
-void tickHook(void *self) {
-  if (g_tickOrig != nullptr) {
-    g_tickOrig(self);
-  }
-  if (self == nullptr) return;
-  if (!g_enabled.load(std::memory_order_acquire)) {
-    // The disable reset runs on the game thread (the JNI setter stays light and atomic).
-    if (g_inFlightId.load(std::memory_order_relaxed) != 0 ||
-        g_activationUntilMs.load(std::memory_order_relaxed) != 0 ||
-        g_nextAllowedMs != 0 || g_retryCount != 0 || g_lastLoggedState != -1) {
-      resetTransientState();
-    }
-    return;
-  }
-  if (!g_initialized.load(std::memory_order_acquire)) return;
-  const uint64_t now = nowMs();
+// ---------------------------------------------------------------------------
+// v7: container helpers (game thread only)
+// ---------------------------------------------------------------------------
+constexpr int kStateOpening = 20;
+constexpr int kStateSettling = 21;
+constexpr int kStateForeign = 22;
+constexpr int kStateNoClient = 23;
+constexpr int kContainerSettleTicks = 3;  // ticks to let the opened inventory settle
 
-  // 1) 1 Hz diagnostic heartbeat: proves the tick hook runs while no screen is open and
-  // shows the state of the tick's own screen gates (0xc40b27c/0xc3d2e94 on player+8;
-  // both must return 1 for the gated block with the hand caches and the sendPending
-  // drain to run - with no screen open they are 0).
-  if (now - g_lastHeartbeatMs >= 1000) {
-    g_lastHeartbeatMs = now;
-    if (g_screenGate1 != nullptr && g_screenGate2 != nullptr) {
-      const int gate1 = g_screenGate1(reinterpret_cast<uint8_t *>(self) + kPlayerGateContext);
-      const int gate2 = g_screenGate2(reinterpret_cast<uint8_t *>(self) + kPlayerGateContext);
-      LOGI("t=%llu tick alive: screenGates=%d%d (both 1 = the gated tick block runs)",
-           (unsigned long long)now, gate1, gate2);
-    }
-  }
-
-  // 2) Consume the latest response recorded by the response hook.
-  const uint32_t seq = g_hookSeq.load(std::memory_order_acquire);
-  if (seq != g_seenSeq.load(std::memory_order_relaxed)) {
-    g_seenSeq.store(seq, std::memory_order_relaxed);
-    if (g_inFlightId.load(std::memory_order_relaxed) != 0) {
-      const int32_t result = g_hookResult.load(std::memory_order_relaxed);
-      const int32_t id = g_hookRequestId.load(std::memory_order_relaxed);
-      if (result == 0) {
-        LOGI("t=%llu Response for request #%d: OK", (unsigned long long)now, id);
-        applyMirror(self);
-        succeed(now);
-      } else {
-        LOGE("t=%llu Response for request #%d: ERROR result=%d", (unsigned long long)now,
-             id, result);
-        failAttempt(now, "the server rejected the request");
-      }
-      return;
-    }
-  }
-
-  // 3) The pending window is NOT cleared after "Sent": wait for the response or time out.
-  if (g_inFlightId.load(std::memory_order_relaxed) != 0) {
-    if (now > g_inFlightDeadlineMs) {
-      failAttempt(now, "no ItemStackResponse before the timeout");
-    } else {
-      setStateAndLog(2, "Waiting for the ItemStackResponse");
-    }
-    return;
-  }
-
-  // 4) A quiet period restores the retry budget.
-  if (g_retryCount > 0 && now - g_lastFailMs > kRetryResetMs) g_retryCount = 0;
-  if (now < g_nextAllowedMs) {
-    setStateAndLog(8, "Cooldown between requests");
-    return;
-  }
-
-  // 5) Activation window.
-  uint64_t act = g_activationUntilMs.load(std::memory_order_relaxed);
+// Activation window (ActorEvent 0x41): true while it is still running. An expired window is
+// cleared here; g_selectedTotemSeen survives while an attempt that started inside the window
+// is still in flight (the retry has to keep the main-hand target, see failAttempt).
+bool activationWindowOpen(uint64_t now) {
+  const uint64_t act = g_activationUntilMs.load(std::memory_order_relaxed);
   if (act != 0 && now > act) {
     g_activationUntilMs.store(0, std::memory_order_relaxed);
-    g_selectedTotemSeen = false;
-    act = 0;
-    LOGI("Refill window expired");
+    if (!g_attemptActivation) g_selectedTotemSeen = false;
+    LOGI("t=%llu Refill window expired", (unsigned long long)now);
+    return false;
   }
-  const bool activation = act != 0;
-  if (!activation && now < g_nextIdleScanMs) return;
+  return act != 0;
+}
 
-  // 6) Classify the offhand through the game's own getter (0xaf736fc).
+// Container model installed at [player+0x568] (0 = no container screen / manager).
+inline uintptr_t containerManagerOf(void *self) {
+  return load<uintptr_t>(self, kPlayerContainerManager);
+}
+
+// Container type id of the model: getter 0xabd8c2c returns the u8 at +0x51; the
+// HudContainerManagerModel constructor 0xabde8f8 calls vt[0x28](this, 0x1f).
+inline uint8_t containerTypeOf(uintptr_t model) {
+  return load<uint8_t>(reinterpret_cast<const void *>(model), kContainerModelTypeOffset);
+}
+
+// Closes the inventory screen ONLY when it is the one this mod opened: g_ownedManager must
+// still be the installed manager. Vanilla close routine LocalPlayer vt[0x700] = 0x65424ec:
+// drains the queue, sends ContainerClosePacket (type 0xf7), clears [player+0x568/+0x570]
+// and notifies the UI controller [player+0x578] so the screen closes.
+bool closeOwnedInventory(void *self, uint64_t now, const char *why) {
+  if (g_ownedManager == 0) return false;
+  const uintptr_t owned = g_ownedManager;
+  g_ownedManager = 0;
+  g_containerTicks = 0;
+  g_stepDeadlineMs = 0;
+  const uintptr_t manager = containerManagerOf(self);
+  if (manager != owned) {
+    LOGI("t=%llu not closing a screen: the container manager changed (ours=0x%" PRIxPTR
+         " now=0x%" PRIxPTR ", %s)",
+         (unsigned long long)now, owned, manager, why);
+    return false;
+  }
+  if (g_closeInventory == nullptr) {
+    LOGE("t=%llu close skipped: the close routine is not installed", (unsigned long long)now);
+    return false;
+  }
+  // 0x65424ec ends in 0xac8bde8, which notifies the UI controller at [player+0x578] and
+  // takes an assert path when it is missing: never close without the controller.
+  if (load<uintptr_t>(self, kPlayerUiController) == 0) {
+    LOGE("t=%llu close skipped: the UI controller [player+0x578] is missing",
+         (unsigned long long)now);
+    return false;
+  }
+  g_closeInventory(self);
+  LOGI("t=%llu closed the inventory screen we opened (%s) via LocalPlayer vt[0x700]",
+       (unsigned long long)now, why);
+  return true;
+}
+
+// Validates the ClientInstance pointer from [player+0xc40] against the two vtable slots the
+// inventory key handler dereferences first (getLocalPlayer +0x108, sender +0xa48).
+bool validClientInstance(uintptr_t ci) {
+  if (ci == 0 || g_base == 0) return false;
+  if (!isReadable(reinterpret_cast<const void *>(ci))) return false;
+  const uintptr_t vptr = load<uintptr_t>(reinterpret_cast<const void *>(ci), 0);
+  if (vptr == 0 || !isReadable(reinterpret_cast<const void *>(vptr))) return false;
+  if (load<uintptr_t>(reinterpret_cast<const void *>(vptr), kCiGetLocalPlayerSlot) !=
+      g_base + kCiGetLocalPlayerRva) {
+    return false;
+  }
+  if (load<uintptr_t>(reinterpret_cast<const void *>(vptr), kCiSenderGetterSlot) !=
+      g_base + kCiSenderGetterRva) {
+    return false;
+  }
+  return true;
+}
+
+enum class PlanStatus : uint8_t { Planned, NothingToDo, Unavailable };
+
+// Reads offhand + inventory and runs the pure planner. NothingToDo (offhand already holds a
+// totem) and Unavailable (a required object is missing) already set the diagnostic state.
+PlanStatus buildPlan(void *self, uint64_t now, bool activation, autototem::Plan *outPlan,
+                     uintptr_t *outBegin, const void **outOffhand, uintptr_t *outPlayerInv) {
   const void *offhand = g_getOffhand(self);
-  if (offhand == nullptr) return;
+  if (offhand == nullptr) return PlanStatus::Unavailable;
   const autototem::SlotView offhandView = classifyStack(offhand, true);
   if (offhandView.kind == autototem::StackKind::Totem) {
-    // Nothing to plan — skip the full inventory scan.
+    // Nothing to plan - skip the full inventory scan.
     setStateAndLog(activation ? 1 : 0,
                    activation ? "Waiting: the offhand still shows the consumed totem"
                               : "Idle: the offhand already holds a totem");
-    return;
+    return PlanStatus::NothingToDo;
   }
 
-  // 7) Inventory + selected slot.
   const uintptr_t playerInv = load<uintptr_t>(self, kPlayerInventory);
   if (playerInv == 0) {
     setStateAndLog(9, "Player inventory is not available yet");
-    return;
+    return PlanStatus::Unavailable;
   }
   const uintptr_t inventory =
       load<uintptr_t>(reinterpret_cast<const void *>(playerInv), kPlayerInventoryContainer);
   if (inventory == 0) {
     setStateAndLog(10, "Inventory container is not available yet");
-    return;
+    return PlanStatus::Unavailable;
   }
   const uintptr_t begin =
       load<uintptr_t>(reinterpret_cast<const void *>(inventory), kInventoryItemsBegin);
@@ -984,12 +1121,12 @@ void tickHook(void *self) {
       load<uintptr_t>(reinterpret_cast<const void *>(inventory), kInventoryItemsEnd);
   if (begin == 0 || end < begin) {
     setStateAndLog(11, "Inventory vector is empty or invalid");
-    return;
+    return PlanStatus::Unavailable;
   }
   const uintptr_t bytes = end - begin;
   if (bytes > autototem::kInventorySlots * kItemStackStride || bytes % kItemStackStride != 0) {
     setStateAndLog(11, "Inventory vector has an unexpected size");
-    return;
+    return PlanStatus::Unavailable;
   }
 
   autototem::WorldState world{};
@@ -1016,15 +1153,269 @@ void tickHook(void *self) {
   world.selectedWasTotem = g_selectedTotemSeen;
   const size_t count = bytes / kItemStackStride;
   for (size_t i = 0; i < count; ++i) {
-    world.slots[i] = classifyStack(
-        reinterpret_cast<const void *>(begin + i * kItemStackStride), false);
+    world.slots[i] = classifyStack(reinterpret_cast<const void *>(begin + i * kItemStackStride),
+                                   false);
   }
   if (!activation) {
     g_nextIdleScanMs = now + kIdleScanMs;
   }
 
-  // 8) Plan and act.
-  const autototem::Plan plan = autototem::planRefill(world);
+  *outPlan = autototem::planRefill(world);
+  *outBegin = begin;
+  *outOffhand = offhand;
+  *outPlayerInv = playerInv;
+  return PlanStatus::Planned;
+}
+
+void tickHook(void *self) {
+  if (g_tickOrig != nullptr) {
+    g_tickOrig(self);
+  }
+  if (self == nullptr) return;
+  if (!g_enabled.load(std::memory_order_acquire)) {
+    // The disable reset runs on the game thread (the JNI setter stays light and atomic).
+    // An inventory screen this mod opened is closed first: leaving it open would strand
+    // a screen the user never asked for.
+    if (g_ownedManager != 0) {
+      closeOwnedInventory(self, nowMs(), "the module was disabled");
+    }
+    if (g_inFlightId.load(std::memory_order_relaxed) != 0 ||
+        g_activationUntilMs.load(std::memory_order_relaxed) != 0 ||
+        g_nextAllowedMs != 0 || g_retryCount != 0 || g_lastLoggedState != -1 ||
+        g_phase != RefillPhase::Scan || g_ownedManager != 0 || g_attemptActivation) {
+      resetTransientState();
+    }
+    return;
+  }
+  if (!g_initialized.load(std::memory_order_acquire)) return;
+  const uint64_t now = nowMs();
+
+  // 1) 1 Hz diagnostic heartbeat: proves the tick hook runs while no screen is open and
+  // shows the state of the tick's own screen gates (0xc40b27c/0xc3d2e94 on player+8;
+  // both must return 1 for the gated block with the hand caches and the sendPending
+  // drain to run - with no screen open they are 0).
+  if (now - g_lastHeartbeatMs >= 1000) {
+    g_lastHeartbeatMs = now;
+    if (g_screenGate1 != nullptr && g_screenGate2 != nullptr) {
+      const int gate1 = g_screenGate1(reinterpret_cast<uint8_t *>(self) + kPlayerGateContext);
+      const int gate2 = g_screenGate2(reinterpret_cast<uint8_t *>(self) + kPlayerGateContext);
+      LOGI("t=%llu tick alive: screenGates=%d%d (both 1 = the gated tick block runs)",
+           (unsigned long long)now, gate1, gate2);
+    }
+  }
+
+  // 2) Consume the latest response recorded by the response hook (only meaningful while a
+  // request of ours is in flight; the AwaitingResponse phase below decides what to do).
+  const uint32_t seq = g_hookSeq.load(std::memory_order_acquire);
+  bool haveResponse = false;
+  int32_t responseResult = 0;
+  int32_t responseId = 0;
+  if (seq != g_seenSeq.load(std::memory_order_relaxed)) {
+    g_seenSeq.store(seq, std::memory_order_relaxed);
+    if (g_inFlightId.load(std::memory_order_relaxed) != 0) {
+      haveResponse = true;
+      responseResult = g_hookResult.load(std::memory_order_relaxed);
+      responseId = g_hookRequestId.load(std::memory_order_relaxed);
+    }
+  }
+
+  const bool activation = activationWindowOpen(now);
+
+  // 3) v7 state machine: open the inventory, wait for the container, send, close.
+  if (g_phase == RefillPhase::Opening) {
+    // InteractPacket(action=6) was sent through the inventory key handler: wait for the
+    // server's ContainerOpenPacket to install HudContainerManagerModel (type 0x1f) at
+    // [player+0x568]. Timeout kStepTimeoutMs, then retry (failAttempt).
+    const uintptr_t manager = containerManagerOf(self);
+    if (manager != 0) {
+      if (!isReadable(reinterpret_cast<const void *>(manager))) {
+        LOGE("t=%llu container manager 0x%" PRIxPTR " is not readable",
+             (unsigned long long)now, manager);
+        g_ownedManager = 0;
+        g_phase = RefillPhase::Scan;
+        return;
+      }
+      const uint8_t type = containerTypeOf(manager);
+      if (type == kInventoryContainerType) {
+        g_ownedManager = manager;
+        g_containerTicks = 0;
+        g_stepDeadlineMs = now + kStepTimeoutMs;
+        g_phase = RefillPhase::ContainerWait;
+        LOGI("t=%llu container opened by the server: manager=0x%" PRIxPTR
+             " type=0x%02x (player inventory, opened by the mod)",
+             (unsigned long long)now, manager, type);
+        setStateAndLog(kStateSettling,
+                       "Waiting for the opened inventory container to settle");
+        return;
+      }
+      // The server opened something that is not the player inventory (e.g. a horse
+      // screen after our packet raced a mount): never touch it.
+      LOGI("t=%llu server opened container type=0x%02x (manager=0x%" PRIxPTR
+           "), not the player inventory; leaving it alone",
+           (unsigned long long)now, type, manager);
+      g_ownedManager = 0;
+      g_phase = RefillPhase::Scan;
+      return;
+    }
+    if (now > g_stepDeadlineMs) {
+      LOGE("t=%llu the inventory did not open within %llu ms after InteractPacket action 6",
+           (unsigned long long)now, (unsigned long long)kStepTimeoutMs);
+      g_phase = RefillPhase::Scan;
+      g_ownedManager = 0;
+      failAttempt(now, "the inventory did not open");
+      return;
+    }
+    setStateAndLog(kStateOpening, "Waiting for the server to open the inventory screen");
+    return;
+  }
+
+  if (g_phase == RefillPhase::ContainerWait) {
+    // Our inventory model is installed: settle kContainerSettleTicks (like baritone's
+    // advanceInventoryOpen), re-plan, then send the Place request. A Busy send is retried
+    // until the step deadline; the manager must stay the one we opened the whole time.
+    const uintptr_t manager = containerManagerOf(self);
+    if (manager != g_ownedManager) {
+      LOGI("t=%llu container manager changed while waiting (ours=0x%" PRIxPTR
+           " now=0x%" PRIxPTR "); back to scan",
+           (unsigned long long)now, g_ownedManager, manager);
+      g_ownedManager = 0;
+      g_containerTicks = 0;
+      g_stepDeadlineMs = 0;
+      g_phase = RefillPhase::Scan;
+      return;
+    }
+    if (now > g_stepDeadlineMs) {
+      LOGE("t=%llu the opened inventory was not usable within %llu ms",
+           (unsigned long long)now, (unsigned long long)kStepTimeoutMs);
+      closeOwnedInventory(self, now, "the container wait timed out");
+      g_phase = RefillPhase::Scan;
+      failAttempt(now, "the opened inventory was not usable");
+      return;
+    }
+    if (g_containerTicks < kContainerSettleTicks) {
+      ++g_containerTicks;
+      setStateAndLog(kStateSettling,
+                     "Waiting for the opened inventory container to settle");
+      return;
+    }
+    if (now < g_nextAllowedMs) {
+      setStateAndLog(8, "Cooldown between requests");
+      return;
+    }
+
+    autototem::Plan plan{};
+    uintptr_t begin = 0;
+    const void *offhand = nullptr;
+    uintptr_t playerInv = 0;
+    const PlanStatus status =
+        buildPlan(self, now, activation, &plan, &begin, &offhand, &playerInv);
+    if (status == PlanStatus::Unavailable) return;  // transient: retried next tick
+    if (status == PlanStatus::NothingToDo) {
+      // The offhand already holds a totem again: done, close our screen.
+      setStateAndLog(0, "Idle: the offhand already holds a totem");
+      closeOwnedInventory(self, now, "the offhand is refilled");
+      g_phase = RefillPhase::Scan;
+      succeed(now);
+      return;
+    }
+    if (plan.decision == autototem::Decision::Wait) {
+      setStateAndLog(1, plan.reason);
+      return;  // re-planned next tick, bounded by the step deadline
+    }
+    if (plan.decision == autototem::Decision::None) {
+      setStateAndLog(0, plan.reason);
+      closeOwnedInventory(self, now, "nothing left to move");
+      g_phase = RefillPhase::Scan;
+      succeed(now);
+      return;
+    }
+
+    LOGI("t=%llu inventory ready (manager=0x%" PRIxPTR ", settleTicks=%d): sending the"
+         " Place request",
+         (unsigned long long)now, manager, g_containerTicks);
+    const SendOutcome outcome = sendRequest(self, now, plan, begin, offhand, playerInv);
+    if (outcome == SendOutcome::Sent) {
+      g_phase = RefillPhase::AwaitingResponse;
+      g_stepDeadlineMs = now + kStepTimeoutMs;
+      return;
+    }
+    if (outcome == SendOutcome::Busy) {
+      // The manager is not ready to send yet (flag +8 / queue): retry until the deadline.
+      g_nextAllowedMs = now + kRetryDelayMs;
+      return;
+    }
+    // Failed: sendRequest already counted the attempt (failAttempt). Close our screen so
+    // the retry starts clean; it reopens on its own.
+    closeOwnedInventory(self, now, "the place request could not be built");
+    g_phase = RefillPhase::Scan;
+    return;
+  }
+
+  if (g_phase == RefillPhase::AwaitingResponse) {
+    const int32_t inFlight = g_inFlightId.load(std::memory_order_relaxed);
+    if (inFlight == 0) {
+      // Defensive: the request id was cleared outside this phase.
+      g_phase = RefillPhase::Scan;
+      return;
+    }
+    const uintptr_t manager = containerManagerOf(self);
+    if (g_ownedManager != 0 && manager != g_ownedManager) {
+      LOGI("t=%llu the inventory screen closed while the request was in flight"
+           " (ours=0x%" PRIxPTR " now=0x%" PRIxPTR ")",
+           (unsigned long long)now, g_ownedManager, manager);
+      g_ownedManager = 0;
+    }
+    if (haveResponse) {
+      if (responseResult == 0) {
+        LOGI("t=%llu Response for request #%d: OK", (unsigned long long)now, responseId);
+        applyMirror(self);
+        closeOwnedInventory(self, now, "the server accepted the request");
+        succeed(now);
+        g_phase = RefillPhase::Scan;
+      } else {
+        LOGE("t=%llu Response for request #%d: ERROR result=%d", (unsigned long long)now,
+             responseId, responseResult);
+        closeOwnedInventory(self, now, "the server rejected the request");
+        failAttempt(now, "the server rejected the request");
+        g_phase = RefillPhase::Scan;
+      }
+      return;
+    }
+    if (now > g_stepDeadlineMs) {
+      LOGE("t=%llu no ItemStackResponse for request #%d within %llu ms",
+           (unsigned long long)now, inFlight, (unsigned long long)kStepTimeoutMs);
+      closeOwnedInventory(self, now, "the response timed out");
+      failAttempt(now, "no ItemStackResponse before the timeout");
+      g_phase = RefillPhase::Scan;
+      return;
+    }
+    setStateAndLog(2, "Waiting for the ItemStackResponse");
+    return;
+  }
+
+  // 4) Scan phase: quiet-period retry reset and cooldowns.
+  if (g_retryCount > 0 && now - g_lastFailMs > kRetryResetMs) g_retryCount = 0;
+  if (!activation && g_inFlightId.load(std::memory_order_relaxed) == 0 &&
+      g_retryCount == 0 && (g_attemptActivation || g_selectedTotemSeen)) {
+    // No attempt in progress (the machine is idle in Scan) and the activation window is
+    // closed: drop the stale hand-tracking so the next activation plans cleanly.
+    g_attemptActivation = false;
+    g_selectedTotemSeen = false;
+  }
+  if (now < g_nextAllowedMs) {
+    setStateAndLog(8, "Cooldown between requests");
+    return;
+  }
+  if (!activation && now < g_nextIdleScanMs) return;
+
+  // 5) Plan inside the scan phase.
+  autototem::Plan plan{};
+  uintptr_t begin = 0;
+  const void *offhand = nullptr;
+  uintptr_t playerInv = 0;
+  const PlanStatus status =
+      buildPlan(self, now, activation, &plan, &begin, &offhand, &playerInv);
+  if (status != PlanStatus::Planned) return;
   if (plan.decision == autototem::Decision::Wait) {
     setStateAndLog(1, plan.reason);
     return;
@@ -1033,7 +1424,67 @@ void tickHook(void *self) {
     setStateAndLog(0, plan.reason);
     return;
   }
-  sendRequest(self, now, plan, begin, offhand, playerInv);
+
+  // 6) A Place plan: reach the inventory. The server rejects inventory requests while no
+  // inventory screen is open (baritone note, 49/50), so the state machine below either
+  // uses the screen that is already open or opens the player inventory itself.
+  const uintptr_t manager = containerManagerOf(self);
+  if (manager != 0) {
+    if (!isReadable(reinterpret_cast<const void *>(manager))) {
+      LOGE("t=%llu container manager 0x%" PRIxPTR " is not readable",
+           (unsigned long long)now, manager);
+      return;
+    }
+    const uint8_t type = containerTypeOf(manager);
+    if (type != kInventoryContainerType) {
+      // A chest/furnace/menu container is open: never send into a foreign container and
+      // never close it. The idle scan re-checks every kIdleScanMs; when it closes, the
+      // refill proceeds (the activation window may have expired by then - accepted).
+      setStateAndLog(kStateForeign,
+                     "A container screen other than the player inventory is open; waiting");
+      return;
+    }
+    // The player's own inventory screen is open (the user opened it): transfer directly,
+    // never open and never close the user's screen.
+    g_attemptActivation = activation;
+    LOGI("t=%llu player inventory is open (manager=0x%" PRIxPTR
+         ", user-opened): sending the Place request",
+         (unsigned long long)now, manager);
+    const SendOutcome outcome = sendRequest(self, now, plan, begin, offhand, playerInv);
+    if (outcome == SendOutcome::Sent) {
+      g_ownedManager = 0;  // not ours: never closed by the mod
+      g_stepDeadlineMs = now + kStepTimeoutMs;
+      g_phase = RefillPhase::AwaitingResponse;
+    } else if (outcome == SendOutcome::Busy) {
+      g_nextAllowedMs = now + kRetryDelayMs;
+    }
+    // Failed: sendRequest already counted the attempt; the scan retries after the delay.
+    return;
+  }
+
+  // No container screen: open the inventory the same way the inventory key does.
+  // 0x5ef60ac(CI, 0) validates CI vt[0x108] (local player), CI vt[0x5c0] and
+  // 0xac90450(player) itself, then sends InteractPacket(action=6, runtimeId) through
+  // CI vt[0xa48] (sender). The server answers ContainerOpenPacket, which installs the
+  // inventory model the Opening phase waits for.
+  const uintptr_t ci = load<uintptr_t>(self, kPlayerClientInstance);
+  if (g_openInventory == nullptr || !validClientInstance(ci)) {
+    setStateAndLog(kStateNoClient,
+                   "ClientInstance is unavailable; cannot open the inventory");
+    g_nextIdleScanMs = now + kRetryDelayMs;
+    return;
+  }
+  g_attemptActivation = activation;
+  g_ownedManager = 0;
+  g_containerTicks = 0;
+  g_stepDeadlineMs = now + kStepTimeoutMs;
+  g_phase = RefillPhase::Opening;
+  LOGI("t=%llu open: sending InteractPacket action 6 (OpenInventory) through the inventory"
+       " key handler (ci=0x%" PRIxPTR ", player=0x%" PRIxPTR ")",
+       (unsigned long long)now, ci, reinterpret_cast<uintptr_t>(self));
+  g_openInventory(reinterpret_cast<void *>(ci), 0);
+  setStateAndLog(kStateOpening, "Waiting for the server to open the inventory screen");
+  return;
 }
 
 void actorEventHook(void *self, int eventId, int data) {
@@ -1188,11 +1639,35 @@ bool installHooks() {
       kScreenGate1Rva, kScreenGate1Entry, sizeof(kScreenGate1Entry), "screen gate 1");
   const uintptr_t gate2Addr = verifyHelper(
       kScreenGate2Rva, kScreenGate2Entry, sizeof(kScreenGate2Entry), "screen gate 2");
+  const uintptr_t openInventoryAddr = verifyHelper(
+      kOpenInventoryRva, kOpenInventoryEntry, sizeof(kOpenInventoryEntry),
+      "inventory open handler");
+  const uintptr_t closeInventoryAddr = verifyHelper(
+      kCloseInventoryRva, kCloseInventoryEntry, sizeof(kCloseInventoryEntry),
+      "container close");
+  const uintptr_t ciLocalPlayerAddr = verifyHelper(
+      kCiGetLocalPlayerRva, kCiGetLocalPlayerEntry, sizeof(kCiGetLocalPlayerEntry),
+      "ClientInstance getLocalPlayer");
+  const uintptr_t ciSenderAddr = verifyHelper(
+      kCiSenderGetterRva, kCiSenderGetterEntry, sizeof(kCiSenderGetterEntry),
+      "ClientInstance sender getter");
   if (responseAddr == 0 || getOffhandAddr == 0 || getSelectedAddr == 0 || isItemAddr == 0 ||
       placeFactoryAddr == 0 || payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 ||
       finishAddr == 0 || addAddr == 0 || setItemAddr == 0 || setOffhandAddr == 0 ||
       stackAssignAddr == 0 || eventCtxGetterAddr == 0 || eventCtorAddr == 0 ||
-      drainAddr == 0 || gate1Addr == 0 || gate2Addr == 0) {
+      drainAddr == 0 || gate1Addr == 0 || gate2Addr == 0 || openInventoryAddr == 0 ||
+      closeInventoryAddr == 0 || ciLocalPlayerAddr == 0 || ciSenderAddr == 0) {
+    return false;
+  }
+  // The close routine must also be what the LocalPlayer vtable slot +0x700 points to:
+  // that slot is how the game itself (and the server's ContainerClosePacket handler
+  // 0x671479c -> 0x654261c) closes the container screen.
+  const uintptr_t closeSlotTarget = pl::memory::resolveVtableFunction(
+      kLocalPlayerTypeName, kCloseVtableSlot, "libminecraftpe.so");
+  if (closeSlotTarget != closeInventoryAddr) {
+    LOGE("AutoTotem LocalPlayer close slot %zu resolved to 0x%" PRIxPTR
+         " but the verified close routine is 0x%" PRIxPTR,
+         kCloseVtableSlot, closeSlotTarget, closeInventoryAddr);
     return false;
   }
   // ItemStack::EMPTY_ITEM lives in a zero-filled data page and is constructed by static
@@ -1253,6 +1728,9 @@ bool installHooks() {
   g_drain = reinterpret_cast<DrainFn>(drainAddr);
   g_screenGate1 = reinterpret_cast<ScreenGateFn>(gate1Addr);
   g_screenGate2 = reinterpret_cast<ScreenGateFn>(gate2Addr);
+  g_openInventory = reinterpret_cast<OpenInventoryFn>(openInventoryAddr);
+  g_closeInventory = reinterpret_cast<CloseInventoryFn>(closeInventoryAddr);
+  g_base = base;
   g_emptyItem = reinterpret_cast<const void *>(emptyItemAddr);
   g_itemStackVtable = base + kItemStackVtableRva;
 
@@ -1279,15 +1757,16 @@ bool installHooks() {
     return false;
   }
 
-  LOGI("AutoTotem hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
+  LOGI("AutoTotem v7 hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
        " response@0x%" PRIxPTR " helpers getOffhand=0x%" PRIxPTR
        " getSelected=0x%" PRIxPTR " isItem=0x%" PRIxPTR " place=0x%" PRIxPTR
        " guard=0x%" PRIxPTR " finish=0x%" PRIxPTR " add=0x%" PRIxPTR
        " setItem=0x%" PRIxPTR " setOffhand=0x%" PRIxPTR
-       " payload=0x%" PRIxPTR " totemHash=0x%016" PRIx64,
+       " payload=0x%" PRIxPTR " totemHash=0x%016" PRIx64
+       " open=0x%" PRIxPTR " close=0x%" PRIxPTR " (LocalPlayer slot %zu)",
        tickTarget, eventTarget, responseAddr, getOffhandAddr, getSelectedAddr, isItemAddr,
        placeFactoryAddr, guardAddr, finishAddr, addAddr, setItemAddr, setOffhandAddr,
-       payloadAddr, kTotemHash);
+       payloadAddr, kTotemHash, openInventoryAddr, closeInventoryAddr, kCloseVtableSlot);
   return true;
 }
 

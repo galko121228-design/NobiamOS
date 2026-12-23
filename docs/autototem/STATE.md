@@ -5,7 +5,7 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: MIRROR FIX v6 (IMMEDIATE QUEUE DRAIN) WRITTEN, WAITING FOR CI + IN-GAME TEST
+## Status: v7 (SERVER-AUTHORIZED OPEN/TRANSFER/CLOSE STATE MACHINE) WRITTEN, WAITING FOR CI + IN-GAME TEST
 - [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
       0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
 - [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
@@ -77,10 +77,36 @@
       при флаге mgr+8==0 очередь бы уничтожалась, но этот флаг уже проверен выше).
       Плюс диагностика: таймстампы t= на срабатывание/запрос/drain/ответ; heartbeat
       1 Гц в тике с состоянием экран-гейтов (0xc40b27c/0xc3d2e94 от player+8).
+- [x] v6: CI зелёный (a3b7d13), тест в игре — «Не работает»: drain выполняется, ответ
+      OK приходит, но сервер при ЗАКРЫТОМ экране отклоняет запрос к InventoryContainer
+      в 49/50 случаев (подтверждено заметками baritone §26.60: нужно зеркало
+      inventory-key — InteractPacket action 6; прямой вызов openInventory не подходит).
+      Вывод: единственный надёжный путь — открывать инвентарь тем же путём, что кнопка.
+- [x] v7 разработан по плану пользователя: state machine в тике
+      (Scan → Opening → ContainerWait → AwaitingResponse):
+      * открытие — inventory-key handler 0x5ef60ac(CI, 0) (CI = [player+0xc40],
+        валидируется по vt[0x108]=0x5f0f440 и vt[0xa48]=0x5f2a594; сам проверяет
+        CI vt[0x5c0], 0xac90450(player)) → InteractPacket(action 6, runtimeId);
+      * контейнер — сервер присылает ContainerOpenPacket → [player+0x568] появляется
+        HudContainerManagerModel (тип u8 @ +0x51 == 0x1f); ждём kContainerSettleTicks=3
+        (как baritone advanceInventoryOpen), re-plan, отправка Place (sendRequest как в v6);
+      * закрытие — ТОЛЬКО свой экран: g_ownedManager (модель, появившаяся после НАШЕГО
+        открытия) и вызов LocalPlayer vt[0x700] = 0x65424ec (drain очереди →
+        ContainerClosePacket(type 0xf7, id из model->vt[0x10]) → очистка +0x568/+0x570
+        через 0xac8bde8 → нотифай UI [player+0x578]); слот +0x700 дополнительно сверяется
+        через resolveVtableFunction при установке хуков;
+      * пользовательский инвентарь (0x568 != 0 до нашего открытия, тип 0x1f) — только
+        перенос, БЕЗ открытия/закрытия; чужой контейнер (тип != 0x1f) — ждём (idle-скан
+        вернётся), ничего не шлём и не закрываем;
+      * таймаут kStepTimeoutMs=1000 на каждый шаг (открытие, settle+send, ответ);
+        kGiveUpBackoffMs=1000 после исчерпания ретраев; при отключении мода свой экран
+        закрывается; entry-байты 0x5ef60ac (48) / 0x65424ec (32) / 0x5f0f440 (16) /
+        0x5f2a594 (8) проверяются до установки хуков (fail closed).
 - [ ] CI зелёный? (сборка — только через GitHub Actions, локально нет NDK/g++)
-- [ ] Тест фиксов в игре (чек-лист EVIDENCE §10: тотем сразу в левой руке без открытия
-      инвентаря; пустой слот-источник; предмет кладётся/выбрасывается; повторные
-      срабатывания не ломаются)
+- [ ] Тест v7 в игре (чек-лист EVIDENCE §10; экран инвентаря может мелькать на ~5-8 тиков
+      — это пункт 4 плана, скрывать потом)
+- [ ] Пункт 4 плана: не показывать экран, если открытие наше (обработчик ContainerOpen /
+      подавление UI-контроллера [player+0x578])
 - [ ] Автокликер (ветка `autoclicker` от `autototem-rebuild`)
 
 ## Implementation summary
@@ -105,26 +131,30 @@
   0x65411d0) + событие «container changed» (ctor 0x8e9a3c4, containerId 0x77) через
   слушателя [player+0x788]->vt[0x18] — точная репликация notify тика 0x65411fc, без
   него рендер руки не обновляется (доказано v3).
-- Отправка: finish пушит запрос в очередь mgr+0x68; игра дренит её ТОЛЬКО за
-  экран-гейтами тика (0x65416bc за гейтами 0x6540c50/0xc5c) и в событийных путях
-  (vtable-слот 224 = container-close) → v6: sendRequest сразу после finish сам вызывает
-  g_drain(mgr) = 0xaaf80dc (флаг mgr+8 проверен выше; двойной drain безопасен).
-- Логи: хуки → срабатывание (t=) → запрос (t=, cid, slot, netId, requestId) →
-  «drained to the server» (t=) → статус ответа (t=, OK/ERROR/timeout, retry N/2,
-  giving up) → «Mirrored ... into the offhand/hotbar slot» → «Cleared the ghost totem
-  ...» → «Refreshed the offhand hand cache ...» → «Fired the offhand container-changed
-  notification»; heartbeat 1 Гц «tick alive: screenGates=%d%d».
+- Отправка: finish пушит запрос в очередь mgr+0x68; v6 звал g_drain сразу (оставлено:
+      двойной drain безопасен), но при закрытом экране сервер отклоняет сам запрос →
+      v7: запрос отправляется только при открытом (нашем или пользовательском) экране
+      инвентаря; свой экран открывается 0x5ef60ac(CI,0) и закрывается 0x65424ec
+      (LocalPlayer vt[0x700], только g_ownedManager).
+- Логи: хуки → срабатывание (t=) → «open: sending InteractPacket action 6» (t=) →
+  «container opened by the server» (t=, manager, type) → запрос (t=, cid, slot, netId,
+  requestId) → «drained to the server» (t=) → статус ответа (t=, OK/ERROR/timeout, retry
+  N/2, giving up) → «closed the inventory screen we opened» (t=) → зеркальные записи;
+  heartbeat 1 Гц «tick alive: screenGates=%d%d» (гейты = 1 при открытом экране —
+  подтверждение, что тик сам дренит очередь и обновляет кэш руки).
 
 ## Next
 1. push ветки `autototem-rebuild`, дождаться Android CI (native core tests + APK).
-2. Пользователь проверяет v6 (EVIDENCE §10): тотем сразу в левой руке без открытия
-   инвентаря; слот-источник после авто-постановки пуст; повторные срабатывания работают.
-3. Если не сработает — по логам видно, на каком шаге обрыв (heartbeat → срабатывание →
-   Request → drained → Response). Если drained есть, а ответа OK нет — сервер отклоняет
-   при закрытом экране → план пользователя: state machine с открытием инвентаря самим
-   (InteractPacket OpenInventory → ContainerOpen → перенос → ContainerClose; таймауты 1 с;
-   чужие экраны не трогаем; потом скрытие экрана в обработчике ContainerOpen).
-4. Если ответ OK есть, но рука пуста — разбирать слушателя [player+0x788] vt+0x18
-   (что он обновляет; возможно, нужно ещё что-то помимо события 0x77).
+2. Пользователь проверяет v7 (EVIDENCE §10 + §14): тотем в левой руке сразу после
+   срабатывания; инвентарь может мелькнуть на ~5-8 тиков; слот-источник пуст; повторные
+   срабатывания и щит→main-hand работают; сундук/меню не ломаются; свой инвентарь
+   пользователя не закрывается модом.
+3. Если не сработает — по логам t= определить шаг: heartbeat → срабатывание →
+   «open: sending InteractPacket action 6» → «container opened by the server» → запрос →
+   drained → ответ OK → «closed the inventory screen we opened». Обрывы:
+   * нет «container opened» → InteractPacket не дошёл/отклонён (0xac90450 / CI vt[0x5c0]
+     вернули false) — разбирать их условия;
+   * ответ ERROR при открытом экране → неверный netId/слот-инфы — разбирать ответ сервера.
+4. Пункт 4 плана: скрыть мелькание экрана (не показывать экран, если открытие наше).
 5. Затем ветка `autoclicker` (CPS 1..20 с разгоном, атака тем же путём, что и кнопка —
    образец attackhook.cpp slot 112 swing).

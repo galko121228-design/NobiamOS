@@ -205,6 +205,39 @@
   + диагностика: t= таймстампы на всех шагах и heartbeat 1 Гц с состоянием экран-гейтов
   (0xc40b27c/0xc3d2e94, x0=player+8). EVIDENCE §12.
 
+## v6 провален в игре → v7: открытие инвентаря самим модом (дек 2026)
+- Тест v6 (a3b7d13, CI зелёный): «Не работает». Drain выполняется, но сервер при
+  закрытом экране отклоняет запрос к InventoryContainer (baritone §26.60: 49/50 без
+  экрана; решение — зеркало inventory-key: InteractPacket action 6, сервер сам открывает
+  инвентарь клиента). Прямой вызов openInventory ClientInstance не подходит (там UI-логика
+  клиентского экрана, не сетевой путь).
+- Разобраны и подтверждены (EVIDENCE §14):
+  - 0x5ef60ac(CI, w1) — inventory-key handler: CI vt[0x108] → LocalPlayer; CI vt[0x5c0]
+    (0x5f1ca44, предикат «можно действовать»); 0xac90450(player) (экран закрыт, запроса
+    нет); 0x684ddc0(CI)→0xac140f0; target = 0xaf63090(player) (транспорт) ?: player;
+    id = 0xaf62f68(target); InteractPacket ctor 0x8e7d9d4(&pkt, 6, id, zeroVec3
+    [base+0xeb68068]); отправка CI vt[0xa48]=0x5f2a594 (sender=[CI+0xd0]) → vt[0x18].
+    w1 в нашем пути не используется (нужен только в транспортной ветке) → передаём 0.
+    Entry 48 байт.
+  - LocalPlayer vt[0x700] = 0x65424ec — close: g_drain([player+0x9e8]) →
+    0xac9dc34(player, sp+0x18) (копия shared_ptr +0x568/+0x570) → model->vt[0x10]()
+    (containerId [+0x50]) → ContainerClosePacket ctor 0x8ebcd84(&pkt, id, 0xf7, 0) →
+    [player+0x788]->vt[0x18] → 0xac8bde8(player) (обнуляет +0x568/+0x570, нотифай UI
+    [player+0x578]). Слот +0x700 подтверждён через RELA addrpoint 0xe624fa8. Entry 32 байта.
+  - ContainerManagerModel: тип u8 @ +0x51 (геттер 0xabd8c2c, сеттер 0xabd8c34; ctor
+    HudContainerManagerModel 0xabde8f8 задаёт 0x1f через vt[0x28]); containerId @ +0x50.
+    Инвентарь игрока = тип 0x1f. Проверка «экран открыт» = [player+0x568] != 0.
+  - CI = [player+0xc40] (подтверждено в 0x654261c); CI vt[0x108]=0x5f0f440,
+    vt[0xa48]=0x5f2a594 — используются для рантайм-валидации CI.
+- v7 в autototem.cpp: машина состояний в tickHook (Scan → Opening → ContainerWait →
+  AwaitingResponse; таймаут kStepTimeoutMs=1000 на шаг; settle 3 тика; kGiveUpBackoffMs
+  после ретраев). Открытие: g_openInventory(CI,0) с валидацией CI по двум слотам.
+  Закрытие: только g_ownedManager (модель после НАШЕГО открытия), 0x65424ec.
+  Пользовательский инвентарь — только перенос; чужой контейнер — ждём. При disable —
+  свой экран закрывается. applyMirror сохранён как guarded-fallback (при открытом экране
+  модель применяет ответ сама — зеркало увидит применённые слоты и выйдет). Все новые
+  адреса проверяются entry-байтами до установки хуков; слот +0x700 дополнительно сверяется
+  resolveVtableFunction. Логи t= на каждом шаге.
 
 ## Статус
 - [x] Триггер, дескрипторы, containerId, слоты, билдер запроса — CONFIRMED
