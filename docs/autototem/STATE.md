@@ -5,7 +5,7 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: REBUILD WRITTEN, WAITING FOR CI + IN-GAME TEST
+## Status: GHOST-SLOT FIX WRITTEN, WAITING FOR CI + IN-GAME TEST
 - [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
       0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
 - [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
@@ -29,8 +29,16 @@
       (pending 1000 мс, response timeout 2500 мс, cooldown 400 мс, idle 200 мс, kMaxRetries=2);
       логи `LeviAutoTotem` по этапам; fail closed на любом несовпадении entry-байтов/хэшей.
 - [x] `android.yml`: шаг «Run native core tests» (g++ -Isrc, все tests/*_test.cpp, после Upload APK).
+- [x] Тест в игре: тотем автоматически ставится в offhand (подтверждено пользователем);
+      найден баг «фантомный тотем» в слоте-источнике.
+- [x] Фантомный тотем: корень найден (слот-инфы ответа применяются только к container-моделям
+      контекста запроса — при закрытом экране их нет, EVIDENCE §8), фикс написан:
+      после OK — Inventory::setItem(srcIndex, EMPTY_ITEM) через thunk 0xac7c368 (vt+0x68),
+      с проверками идентичности playerInv/inventory, границ вектора и «слот всё ещё тотем»;
+      EMPTY_ITEM 0xecb0518 рантайм-валидируется (vtable 0xe982d28, count=0).
 - [ ] CI зелёный? (сборка — только через GitHub Actions, локально нет NDK/g++)
-- [ ] Тест в игре по чек-листу (только на устройстве)
+- [ ] Тест фикса фантома в игре (чек-лист EVIDENCE §9: пустой слот-источник, предмет
+      кладётся/выбрасывается, повторные срабатывания не ломаются)
 - [ ] Автокликер (ветка `autoclicker` от `autototem-rebuild`)
 
 ## Implementation summary
@@ -49,7 +57,9 @@
 
 ## Next
 1. push ветки `autototem-rebuild`, дождаться Android CI (native core tests + APK).
-2. Пользователь тестирует чек-лист (см. EVIDENCE §8) и присылает logcat `LeviAutoTotem`.
-3. По логам править: окно/таймауты, поведение сервера.
+2. Пользователь проверяет фикс фантома (EVIDENCE §9): слот-источник после авто-постановки
+   пуст, предмет кладётся/выбрасывается, повторные срабатывания работают.
+3. Если фантом остался — логи `LeviAutoTotem` (особенно «Cleared the ghost totem ...» /
+   «Source slot %d no longer mirrors a totem») и дальше по симптомам.
 4. Затем ветка `autoclicker` (CPS 1..20 с разгоном, атака тем же путём, что и кнопка —
    образец attackhook.cpp slot 112 swing).

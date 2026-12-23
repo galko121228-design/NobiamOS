@@ -87,6 +87,31 @@
 ## PlayerInventory +0x18 — закрыто как НЕДОКАЗАННОЕ
 - Прямого доступа `player+0x580 → +0x18` в коде НЕ найдено (единственный кандидат 0xac9d668→add — ложный, add на стеке). offhand живёт в отдельном хранилище (доступ только через 0xaf736f4/0xaf736fc). Для мода это НЕ нужно — геттер/сеттер подтверждены.
 
+## CONFIRMED — фантомный тотем в слоте-источнике (ghost slot) и его фикс
+- Симптом: после авто-постановки тотема в offhand в слоте-источнике остаётся видимый «тотем»,
+  который нельзя выбросить/передвинуть — сервер слот уже очистил, клиентское зеркало — нет.
+- Корень: слот-инфы ItemStackResponse применяются ТОЛЬКО к container-моделям,
+  зарегистрированным в контексте запроса (map @ mgr+0x38; beginRequest 0xaaf74dc ищет там
+  по requestId через lookup 0xd68a32c). Пока экран инвентаря закрыт, моделей нет → апдейт
+  слота-источника теряется. UI-путь (drag 0xabb4c98) берёт дескрипторы из event-реестра
+  (0xaad6214 — поиск по вектору записей {тип, cid, netIdRaw, hasValue, slot, amount, ItemStack}),
+  но это след открытого экрана, а не причина применения ответа.
+- Фикс (клиентское зеркало): после OK — Inventory::setItem(srcIndex, EMPTY_ITEM).
+  - vtable Inventory 0xe8a4d30: getItem = vt+0x40 (0xaaef0dc), **setItem = vt+0x68**;
+    thunk **0xac7c368** (`ldr x8,[x0]; mov w3,wzr; ldr x4,[x8,#0x70]; br x4`) → реальный
+    **0xac7c378** `(this, int slot, ItemStack const&, bool flags)`: проверка slot <
+    getContainerSize() (vt+0xa8), listener @ this+0x158 (dispatch 0xaaf4244), запись
+    вектора слотов (this+0x140, stride 0x98) в **0xaaeeb20**.
+  - setItem подтверждён использованием в setSelectedStack 0xac48f68 (PlayerInventory:
+    `ldr x8,[+0xb8]; ldr w1,[+0x10]; vt+0x68`).
+  - **EMPTY_ITEM = 0xecb0518** — статический ItemStack (в файле нули, PROGBITS; сконструирован
+    статической инициализацией; getItem 0xaaef0dc и getSelected 0xac48f3c возвращают его как
+    «пусто»). vtable ItemStack = **0xe982d28** (его записывает copy-ctor 0xb9f8378; рантайм-
+    проверка: [empty] == base+0xe982d28 и count u8 @+0x22 == 0).
+- Мод: sendRequest запоминает {playerInv, inventory, srcIndex}; на OK в tick-хуке
+  applyMirrorClear(): сверка идентичности playerInv/inventory, границы вектора, слот всё ещё
+  зеркалит тотем (classifyStack) → только тогда g_setItem(inventory, slot, EMPTY_ITEM).
+
 ## Статус
 - [x] Триггер, дескрипторы, containerId, слоты, билдер запроса — CONFIRMED
 - [x] getOffhand/setOffhand/isTotem/getEquippedTotem — CONFIRMED
@@ -95,7 +120,11 @@
 - [x] autototem_core.h (чистая логика, 21 тест в tests/autototem_core_test.cpp)
 - [x] autototem.cpp переписан (хуки tick/actorEvent/response, state machine, ретраи, логи)
 - [x] android.yml: шаг native core tests (g++, все tests/*_test.cpp)
+- [x] Фантомный тотем: корень найден (модели применяют ответ только при открытом экране),
+      фикс Inventory::setItem(+0x68 thunk 0xac7c368) + EMPTY_ITEM 0xecb0518 — написан
 - [ ] CI зелёный? (проверяет пользователь)
+- [ ] Проверка фикса фантома в игре: после авто-постановки слот-источник пуст, предмет можно
+      класть в освободившийся слот, повторные срабатывания не ломаются
 - [ ] Сервер примет ли Place без открытого экрана, порядок пакетов — только тест на устройстве
 
 ## Правила проекта
