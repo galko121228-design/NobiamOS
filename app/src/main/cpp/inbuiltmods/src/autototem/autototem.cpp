@@ -609,7 +609,7 @@ bool installHooks() {
     LOGE("Totem hash slot is not readable: 0x%" PRIxPTR, totemSlot);
     return false;
   }
-  const void *totemHashString = load<const void *>(base, kTotemHashSlotRva);
+  const void *totemHashString = load<const void *>(reinterpret_cast<const void *>(base), kTotemHashSlotRva);
   if (totemHashString == nullptr || !isReadable(totemHashString) ||
       load<uint64_t>(totemHashString, 0) != kTotemHash) {
     LOGE("Totem HashedString at 0x%" PRIxPTR " is not minecraft:totem_of_undying", 
