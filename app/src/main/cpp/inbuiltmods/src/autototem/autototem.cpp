@@ -120,6 +120,10 @@ constexpr uintptr_t kSetOffhandRva = 0x654933c;   // LocalPlayer::setOffhandSlot
                                                   // base 0xac9c694 + sendPlayerItemEquipped event
 constexpr uintptr_t kStackAssignRva = 0xb9dd710;  // ItemStack::operator=(ItemStack const&):
                                                   // copies the body and the +0x80 net-id tail
+constexpr uintptr_t kEventCtxGetterRva = 0xaf62f68; // player -> event ctx (hash-lookup in
+                                                    // [player+0x10]; used by the tick notify)
+constexpr uintptr_t kEventCtorRva = 0x8e9a3c4;      // container-changed event ctor:
+                                                    // (event, ctx, ItemStack const&, 1, 0, containerId)
 constexpr uintptr_t kEmptyItemRva = 0xecb0518;   // ItemStack::EMPTY_ITEM (runtime-constructed)
 constexpr uintptr_t kItemStackVtableRva = 0xe982d28; // vtable stored by the ItemStack copy ctor
 
@@ -247,6 +251,21 @@ constexpr uint8_t kSetOffhandEntry[] = {
     0xf4, 0x03, 0x01, 0xaa, 0xc8, 0x16, 0x40, 0xf9,
 };
 
+// Event ctx getter 0xaf62f68: stp x29,x30,[sp,#-0x10]!; mov x29,sp; bl +0x18;
+// cbz x0,+0x10 (-> the failure path calls the assert helper 0x49ba860).
+constexpr uint8_t kEventCtxGetterEntry[] = {
+    0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91,
+    0x06, 0x00, 0x00, 0x94, 0x80, 0x00, 0x00, 0xb4,
+};
+
+// Container-changed event ctor 0x8e9a3c4: sub sp,sp,#0xa0; stp x29,x30,[sp,#0x60];
+// add x29,sp,#0x60; stp x24,x23,[sp,#0x70]; stp x22,x21,[sp,#0x80]; stp x20,x19,[sp,#0x90]
+constexpr uint8_t kEventCtorEntry[] = {
+    0xff, 0x83, 0x02, 0xd1, 0xfd, 0x7b, 0x06, 0xa9,
+    0xfd, 0x83, 0x01, 0x91, 0xf8, 0x5f, 0x07, 0xa9,
+    0xf6, 0x57, 0x08, 0xa9, 0xf4, 0x4f, 0x09, 0xa9,
+};
+
 // 1.21.80 layouts.
 constexpr size_t kPlayerItemStackNetManager = 0x9e8; // ItemStackNetManagerClient*
 constexpr size_t kPlayerInventory = 0x580;           // PlayerInventory*
@@ -265,6 +284,15 @@ constexpr size_t kItemStackNetIdOffset = 0x80;       // net-id payload tail
 // (0x6540c50/0xc5c exit to 0x65417bc when no screen is open).
 constexpr size_t kOffhandCacheOffset = 0xc70;        // ItemStack offhand cache
 constexpr size_t kMainhandCacheOffset = 0xd08;       // ItemStack mainhand cache
+// The tick's cache block does not just copy the stack into the cache: it also fires a
+// container-changed notification (event ctor 0x8e9a3c4, containerId 0x77 = offhand) through
+// the player's event listener at +0x788 (dispatch = listener->vtable[0x18]). The visible
+// hand only re-renders once that notification is delivered - copying the cache alone is
+// not enough (verified by v3: the hand stayed empty until the inventory was opened).
+constexpr size_t kPlayerEventListener = 0x788;        // event listener object
+constexpr size_t kEventListenerDispatchSlot = 0x18;   // its vtable slot for event dispatch
+constexpr size_t kEventBufferSize = 0x98;             // ctor writes up to +0x93, no dtor needed
+constexpr int32_t kOffhandEventContainerId = 0x77;   // "offhand" container id in the event
 
 // ItemStackNetManagerClient fields (verified via its ctor 0xaaf47a8 -> 0xaaf3514 and the
 // request pipeline): +0x08 u8 send flag, +0x60 current request, +0x68 outgoing queue.
@@ -340,6 +368,10 @@ using StackNetIdFn = void *(*)(void *);
 using SetItemFn = void (*)(void *, int32_t, const void *);
 using SetOffhandFn = void (*)(void *, const void *);
 using StackAssignFn = void (*)(void *dst, const void *src);
+using EventCtxGetterFn = void *(*)(void *player);
+using EventCtorFn = void (*)(void *eventOut, void *ctx, const void *stack, int32_t, int32_t,
+                             int32_t);
+using EventDispatchFn = void (*)(void *listener, void *event);
 
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_initialized{false};
@@ -360,6 +392,8 @@ StackNetIdFn g_stackNetId = nullptr;
 SetItemFn g_setItem = nullptr;
 SetOffhandFn g_setOffhand = nullptr;
 StackAssignFn g_stackAssign = nullptr;
+EventCtxGetterFn g_eventCtxGetter = nullptr;
+EventCtorFn g_eventCtor = nullptr;
 const void *g_emptyItem = nullptr;     // ItemStack::EMPTY_ITEM, constructed by static init
 uintptr_t g_itemStackVtable = 0;      // the vtable pointer of a constructed ItemStack
 const void *g_totemHashString = nullptr;
@@ -646,8 +680,10 @@ void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
 // infos, so the client-side mirror learns neither about the destination (the totem is only
 // seen after the inventory is opened) nor about the emptied source slot (a ghost totem).
 // Mirror both ends through the game's own setters, then refresh the Player+0xc70
-// visible-hand cache (the first-person hand renders from it; see step 3 below - the
-// tick block that normally maintains the cache is skipped while no screen is open).
+// visible-hand cache AND fire the container-changed notification the tick block would
+// have sent (the first-person hand only re-renders once the notification reaches the
+// player's event listener at +0x788 - see steps 3-4 below; without it the equip stays
+// invisible until the inventory is opened).
 // Fail closed: every pointer is re-validated, the destination is only filled while it is
 // still Empty (exactly what the Place action required) and the source is only cleared
 // while it still mirrors the totem.
@@ -696,9 +732,9 @@ void applyMirror(void *self) {
       // PlayerEventCoordinator::sendPlayerItemEquipped. The base writes the offhand locally
       // only through its server-auth branch (manager flag +8 != 0, 0xac9c754 -> 0xaf736f4
       // -> 0xaf732e0, finally PlayerInventory vt+0x68(slot 1, stack)); with the flag off it
-      // would build a new request instead - never take that path. (The equipped event does
-      // NOT refresh the visible hand: the hand renders from the Player+0xc70 cache, which
-      // is mirrored separately below.)
+      // would build a new request instead - never take that path. (sendPlayerItemEquipped
+      // does not itself refresh the rendered hand: the hand updates from the Player+0xc70
+      // cache plus the container-changed notification, both mirrored in steps 3-4 below.)
       if (g_setOffhand != nullptr && mgr != 0 &&
           load<uint8_t>(reinterpret_cast<const void *>(mgr), kMgrSendFlag) != 0) {
         g_setOffhand(self, src);
@@ -740,19 +776,54 @@ void applyMirror(void *self) {
   // through ItemStack::operator= 0xb9dd710, then notify), but that block is only reached
   // behind screen-presence gates at 0x6540c50/0xc5c - with no screen open it is skipped
   // entirely (exit to 0x65417bc), so the cache would stay stale until the inventory is
-  // opened. The first-person hand renders from this cache, which is exactly why the
-  // equip only became visible after opening the inventory. Replicating the tick's own
-  // cache update here (dst=x0, src=x1) keeps the hand in sync immediately; the next
-  // gated tick either re-derives the same value or, if it runs, sees cache == inventory
-  // and does nothing.
+  // opened. Step 4 below fires the same notification the tick block sends right
+  // after the copy.
+  const void *fresh = nullptr;
   if (mirror.dstContainer == autototem::kContainerOffhand && g_stackAssign != nullptr) {
-    const void *fresh = g_getOffhand(self);
+    fresh = g_getOffhand(self);
     if (fresh != nullptr) {
       g_stackAssign(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(self) +
                                              kOffhandCacheOffset),
                     fresh);
       LOGI("Refreshed the offhand hand cache from the inventory");
     }
+  }
+
+  // 4) Offhand case only: fire the container-changed notification the tick block sends
+  // right after updating the cache (0x65411fc..0x6541230):
+  //   ctx   = 0xaf62f68(player);
+  //   event = 0x8e9a3c4(&buf, ctx, offhandStack, /*w3*/ 1, /*w4*/ 0, /*w5*/ 0x77);
+  //   [player+0x788]->vtable[0x18](&event);
+  // Copying the cache alone does NOT update the rendered hand (proven by v3: the totem
+  // only appeared after the inventory was opened); this notification is what makes the
+  // hand re-render immediately. The tick does not run a destructor on the event after
+  // the dispatch (0x6541234 immediately overwrites the stack slot), so neither do we.
+  // Fail closed: the listener, its vtable and the dispatch pointer are validated first.
+  if (mirror.dstContainer == autototem::kContainerOffhand && fresh != nullptr &&
+      g_eventCtxGetter != nullptr && g_eventCtor != nullptr) {
+    void *listener = load<void *>(self, kPlayerEventListener);
+    if (listener == nullptr || !isReadable(listener)) {
+      LOGE("Offhand notify skipped: the player event listener is missing");
+      return;
+    }
+    const void *listenerVtable = load<const void *>(listener, 0);
+    const EventDispatchFn dispatch =
+        (listenerVtable != nullptr && isReadable(listenerVtable))
+            ? load<EventDispatchFn>(listenerVtable, kEventListenerDispatchSlot)
+            : nullptr;
+    if (dispatch == nullptr || !isExecutable(reinterpret_cast<const void *>(dispatch))) {
+      LOGE("Offhand notify skipped: the listener dispatch slot is invalid");
+      return;
+    }
+    void *ctx = g_eventCtxGetter(self);
+    if (ctx == nullptr) {
+      LOGE("Offhand notify skipped: the event context is missing");
+      return;
+    }
+    alignas(16) uint8_t event[kEventBufferSize];
+    g_eventCtor(event, ctx, fresh, 1, 0, kOffhandEventContainerId);
+    dispatch(listener, event);
+    LOGI("Fired the offhand container-changed notification");
   }
 }
 
@@ -1042,10 +1113,15 @@ bool installHooks() {
       kSetOffhandRva, kSetOffhandEntry, sizeof(kSetOffhandEntry), "Player offhand setter");
   const uintptr_t stackAssignAddr = verifyHelper(
       kStackAssignRva, kStackAssignEntry, sizeof(kStackAssignEntry), "ItemStack assign");
+  const uintptr_t eventCtxGetterAddr = verifyHelper(
+      kEventCtxGetterRva, kEventCtxGetterEntry, sizeof(kEventCtxGetterEntry),
+      "event ctx getter");
+  const uintptr_t eventCtorAddr = verifyHelper(
+      kEventCtorRva, kEventCtorEntry, sizeof(kEventCtorEntry), "event ctor");
   if (responseAddr == 0 || getOffhandAddr == 0 || getSelectedAddr == 0 || isItemAddr == 0 ||
       placeFactoryAddr == 0 || payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 ||
       finishAddr == 0 || addAddr == 0 || setItemAddr == 0 || setOffhandAddr == 0 ||
-      stackAssignAddr == 0) {
+      stackAssignAddr == 0 || eventCtxGetterAddr == 0 || eventCtorAddr == 0) {
     return false;
   }
   // ItemStack::EMPTY_ITEM lives in a zero-filled data page and is constructed by static
@@ -1101,6 +1177,8 @@ bool installHooks() {
   g_setItem = reinterpret_cast<SetItemFn>(setItemAddr);
   g_setOffhand = reinterpret_cast<SetOffhandFn>(setOffhandAddr);
   g_stackAssign = reinterpret_cast<StackAssignFn>(stackAssignAddr);
+  g_eventCtxGetter = reinterpret_cast<EventCtxGetterFn>(eventCtxGetterAddr);
+  g_eventCtor = reinterpret_cast<EventCtorFn>(eventCtorAddr);
   g_emptyItem = reinterpret_cast<const void *>(emptyItemAddr);
   g_itemStackVtable = base + kItemStackVtableRva;
 

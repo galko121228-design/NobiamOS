@@ -263,7 +263,7 @@
   slot» / «... into hotbar slot M» → «Cleared the ghost totem from the client-side source
   slot N».
 
-## 11. Видимая рука = кэш Player+0xc70 (разбор LocalPlayer::tick, фикс v3)
+## 11. Видимая рука = кэш Player+0xc70 + событие [player+0x788] (разбор LocalPlayer::tick, фикс v5)
 
 - **Гейты в начале тика**: 0x6540c50 `bl 0xc40b27c; tbz w0,#0, 0x65417bc`;
   0x6540c5c `bl 0xc3d2e94; tbz w0,#0, 0x65417bc`. Обе функции — presence-check
@@ -275,23 +275,36 @@
   - `0xb9dd710(x21, x20)` = ItemStack::operator= (dst=x0, src=x1; тело + хвост net-id
     +0x80 через 0xaaf2530; пролог-дизасм: stp/stp/mov x19,x1/mov x20,x0/bl 0xb9f5934/bl
     0xaaf2530/ret);
-  - `x1 = 0xaf62f68(x19)` (геттер контекста через хэш-таблицу в [player+0x10], хэш
-    0xfc0dbbb5);
-  - `0x8e9a3c4(sp+0x48, x1, x2=x20, w3=1, w4=0, w5=0x77)` — строит MobEquipmentPacket
-    (vtable 0xe791c58) и диспетчеризует локально; затем деструкторы членов пакета
-    (+0x40 vt+0x88, +0x50/+0x60 id=-1, +0x70 флаг, +0x80).
+  - `x1 = 0xaf62f68(x19)` (геттер контекста: хэш-lookup 0xfc0dbbb5 в [player+0x10],
+    при неудаче — assert 0x49ba860; в тике вызывается безусловно, у реального игрока
+    всегда успешен);
+  - `0x8e9a3c4(sp+0x48, x1, x2=x20, w3=1, w4=0, w5=0x77)` — конструктор события
+    «container changed» (0x77 = offhand; двух-vtable объект ~0x98 байт: vtable1
+    0xe791c58 @+0, vtable2 0xe530e48 @+0x38, ctx @+0x30, копия ItemStack @+0x50,
+    containerId w5 @+0x90; внутри — копия стека во временный буфер, реальный ctor
+    0x8e9a4d8, затем частичный dtor временной копии);
+  - `x0=[player+0x788]` → `x0->vt[0x18](sp+0x48)` — ДИСПЕТЧ события слушателю
+    (стандартный паттерн тика: тот же вызов в 0x653f278, 0x6542490 и др.).
 - **Главную руку тик кэширует аналогично**: Player+0xd08 (стак) и +0xda0 (u32 slot);
   нотифай с (slot=w21, w4=[x19+0xda0], w5=w20).
-- **Почему v1/v2 не работали**: инвентарь писался корректно (фантом исчез, инвентарь при
-  открытии показывал тотем), но first-person рука читает кэш +0xc70, а не инвентарь; кэш
-  же не обновлялся, т.к. блок тика за гейтами. sendPlayerItemEquipped (v2) событие
-  экипировки видимую руку не обновляет — v2 не дал эффекта.
-- **Фикс v3** (applyMirror шаг 3, только dst=offhand): после зеркалирования инвентаря —
-  `g_stackAssign(self+0xc70, g_getOffhand(self))` через 0xb9dd710. Точная репликация шага
-  тика без нотифая (современный ClientNetworkHandler всё равно игнорирует MobEquipmentPacket,
-  слот 60 = ret-стаб). Entry-валидация kStackAssignEntry (20 байт пролога), fail closed.
+- **Почему v1/v2/v3 не работали**: инвентарь писался корректно (фантом исчез, инвентарь при
+  открытии показывал тотем), но first-person рука обновляется не самой записью кэша
+  +0xc70, а событием через [player+0x788]->vt+0x18 (триггер рендера руки). v3 скопировал
+  кэш, но НЕ стрелял событием → рука пуста до открытия инвентаря (подтверждено в игре).
+  sendPlayerItemEquipped (v2) событие экипировки видимую руку не обновляет — v2 не дал
+  эффекта.
+- **После dispatch тик НЕ вызывает dtor события** (0x6541234 сразу перезаписывает
+  стек-слот) — значит событие не требует очистки, и v5 тоже её не делает.
+- **Фикс v5** (applyMirror шаги 3–4, только dst=offhand): после зеркалирования
+  инвентаря —
+  1) `g_stackAssign(self+0xc70, g_getOffhand(self))` через 0xb9dd710 (как раньше);
+  2) `ctx = 0xaf62f68(self)`; `event = 0x8e9a3c4(buf, ctx, offhandStack, 1, 0, 0x77)`;
+     `[player+0x788]->vt[0x18](&buf)` — точная репликация notify из тика 0x65411fc.
+  Fail closed: listener/vtable/dispatch-указатель/ctx проверяются (isReadable/
+  isExecutable, null-checks), entry-валидация kEventCtxGetterEntry/kEventCtorEntry
+  (прологи). Буфер события — 0x98 байт на стеке, alignas(16).
   Главный кэш +0xd08 не трогается (жалоб на фантом в главной руке не было).
 - **Что проверять в игре (дополнение к §10)**: тотем в левой руке появляется СРАЗУ после
   срабатывания, без открытия инвентаря; исчезновение потраченного тотема из руки тоже
-  незамедлительное; лог «Refreshed the offhand hand cache from the inventory» при каждом
-  зеркалировании.
+  незамедлительное; логи «Refreshed the offhand hand cache from the inventory» +
+  «Fired the offhand container-changed notification» при каждом зеркалировании.

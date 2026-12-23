@@ -5,7 +5,7 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: MIRROR FIX v3 (VISIBLE-HAND CACHE +0xc70) WRITTEN, WAITING FOR CI + IN-GAME TEST
+## Status: MIRROR FIX v5 (CACHE +0xc70 + CONTAINER-CHANGED NOTIFY) WRITTEN, WAITING FOR CI + IN-GAME TEST
 - [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
       0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
 - [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
@@ -57,6 +57,15 @@
       потому что экран читает инвентарь/ресинк контейнеров.
       Фикс v3: applyMirror после записи инвентаря сам копирует свежий getOffhandSlot в
       +0xc70 через 0xb9dd710 (ровно шаг тика; только для dst=offhand).
+- [x] v3 в игре: рука БЕЗ открытия инвентаря всё ещё не обновилась → кэш-записи
+      недостаточно. Пере-разбор показал: тик после копирования кэша стреляет СОБЫТИЕМ
+      «container changed» (ctor 0x8e9a3c4, containerId 0x77, ctx-геттер 0xaf62f68) в
+      слушателя [player+0x788]->vt+0x18 — именно оно триггерит рендер руки (тот же
+      паттерн в 3+ местах тика; после dispatch dtor события нет). v3 событие не стрелял.
+- [x] Фикс v5: applyMirror шаг 4 — после кэш-записи реплицировать notify тика 1:1:
+      ctx=0xaf62f68(player); event=0x8e9a3c4(buf,ctx,fresh,1,0,0x77);
+      [player+0x788]->vt[0x18](&buf). Fail closed (listener/vtable/dispatch/ctx
+      проверяются), буфер 0x98 alignas(16), entry-валидация обеих функций (EVIDENCE §11).
 - [ ] CI зелёный? (сборка — только через GitHub Actions, локально нет NDK/g++)
 - [ ] Тест фиксов в игре (чек-лист EVIDENCE §10: тотем сразу в левой руке без открытия
       инвентаря; пустой слот-источник; предмет кладётся/выбрасывается; повторные
@@ -82,10 +91,13 @@
   EMPTY_ITEM); слот назначения трогается только пока он Empty (уже Totem — не трогаем;
   иное — выходим) → для offhand: копия свежего getOffhandSlot в кэш видимой руки
   Player+0xc70 через ItemStack::operator= 0xb9dd710 (тот же шаг, что делает тик в
-  0x65411d0; тик сам не может — блок за гейтами экрана, STATE выше).
+  0x65411d0) + событие «container changed» (ctor 0x8e9a3c4, containerId 0x77) через
+  слушателя [player+0x788]->vt[0x18] — точная репликация notify тика 0x65411fc, без
+  него рендер руки не обновляется (доказано v3).
 - Логи: хуки → срабатывание → запрос (cid, slot, netId, requestId) → статус ответа
   (OK/ERROR/timeout, retry N/2, giving up) → «Mirrored ... into the offhand/hotbar slot» →
-  «Cleared the ghost totem ...» → «Refreshed the offhand hand cache ...».
+  «Cleared the ghost totem ...» → «Refreshed the offhand hand cache ...» →
+  «Fired the offhand container-changed notification».
 
 ## Next
 1. push ветки `autototem-rebuild`, дождаться Android CI (native core tests + APK).
