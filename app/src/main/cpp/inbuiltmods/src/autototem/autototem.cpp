@@ -1,37 +1,40 @@
-// Auto Totem for the in-game overlay (Minecraft 1.21.80, libminecraftpe.so).
+// Auto Totem (rebuild) for Minecraft 1.21.80 / libminecraftpe.so.
 //
-// The module uses the game's own item-stack-request pipeline: it never edits the inventory
-// directly, it only builds a vanilla ItemStackRequestActionSwap (same recipe the UI handler at
-// 0xabaac54 uses) and hands it to the client ItemStackNetManager:
+// Everything below is based on CONFIRMED binary facts (RVA = file offset; VA = RVA + 0x100000).
+// See docs/autototem/NOTES.md and docs/autototem/EVIDENCE.md for the disassembly evidence.
 //
-//   LocalPlayer::tick  (vtable slot 0xc8/8 = 25, RVA 0x6540bf4)
-//     original tick first  ->  ItemStackNetManagerClient::sendPending (0xaaf80dc) is called
-//     inside the original tick (0x65416bc), so the outgoing queue is drained every tick
-//     then, when the module is enabled:
-//       mgr = *(LocalPlayer + 0x9e8)
-//       skip unless mgr != 0, *(u8*)(mgr + 8) != 0 (the flag sendPending 0xaaf80dc
-//       checks before draining the queue), *(mgr + 0x60) == 0, *(mgr + 0x68) == 0
-//       offhand stack = *(PlayerInventory + 0x580) + 0x18   (empty or not a totem?)
-//       search the 36 inventory stacks (Inventory + 0x140 vector, stride 0x98)
-//       find "totem_of_undying" by item name string (Item + 0xa8 HashedString -> +0xb0 string)
-//       SlotInfo src = {containerId 28 (hotbar) / 29 (inventory), slot idx, net-id payload}
-//       SlotInfo dst = {containerId 34 (offhand), slot 1, net-id payload of the offhand stack}
-//       guard   0xab04034(&guard, mgr)         begin request
-//       factory 0xabb2a0c(src, dst) -> swap action
-//       add     0xab04094(&guard, &action)     addRequestAction (0xaaf82a4)
-//       finish  0xab0405c(&guard)              end request + push to outgoing queue
+// Trigger:
+//   LocalPlayer::handleActorEvent (vtable slot 70 = 0x230/8, RVA 0x654a460) with
+//   ActorEvent 0x41 (totem activation). Player::handleActorEvent (0xac9a3fc, slot 70 of the
+//   Player vtable) ignores 0x41 and RemotePlayer inherits Player, so this slot fires ONLY for the
+//   local player's own totem.
 //
-// The request is drained by the original tick on the next tick.
+// Refill logic (order-independent w.r.t. the server's slot update packet):
+//   handleActorEventHook: call the original first, then if enabled and eventId == 0x41 arm a
+//   pending refill with a short window (kPendingWindowMs).
+//   tickHook (vtable slot 25 = 0xc8/8, RVA 0x6540bf4): call the original first, then while armed:
+//     offhand = getOffhand(self)            0xaf736fc -> ItemStack const& (offhand slot)
+//     isTotem(offhand)                      -> keep waiting: either the slot update has not arrived
+//                                              yet, or the totem really remains in the offhand
+//     offhand is not a totem:
+//       find a totem among the 36 Inventory slots (vector @ Inventory+0x140/+0x148, stride 0x98)
+//       no totem -> disarm
+//       offhand empty     -> ItemStackRequestActionPlace(amount, src, dst=offhand)
+//       offhand occupied  -> ItemStackRequestActionSwap(src, dst=offhand)   (e.g. shield)
+//     the request goes through the vanilla ItemStackNetManagerClient pipeline:
+//       request guard 0xab04034 -> add action 0xab04094 -> finish 0xab0405c
+//
+// Item identification:
+//   isItem = 0xb9e2b60(stack, HashedString const*, false). The HashedString of
+//   "minecraft:totem_of_undying" (hash 0x4f6f857bc820ff04) is loaded from the global slot at
+//   RVA 0xeb6d1a0 (the same slot Mob::getEquippedTotem 0xac9e024 uses).
 //
 // Safety:
-//   * the hook is installed at most once (CAS) and only after the LocalPlayer tick vtable slot,
-//     its 48-byte entry prefix and every helper function used by the module were resolved,
-//     bounds-checked as executable and byte-verified against the 1.21.80 binary; otherwise the
-//     module fails closed;
-//   * the detour calls the original tick first and does no JNI calls, allocation or logging on
-//     the hot path (a log line is emitted only when a swap request is sent or the search state
-//     changes);
-//   * a 500 ms cooldown between requests guards against spamming the server.
+//   * hooks are installed at most once and only after every vtable slot, entry prefix and
+//     helper was resolved and byte-verified against the 1.21.80 binary; otherwise fail closed;
+//   * the detours call the original first; no JNI, no allocation, logging only on state changes;
+//   * nothing touches the inventory when the module is disabled;
+//   * the offhand is READ through the game's own getter; no inventory memory is written directly.
 #include <android/log.h>
 #include <dlfcn.h>
 #include <elf.h>
@@ -56,24 +59,31 @@
 namespace {
 
 constexpr const char *kLocalPlayerTypeName = "11LocalPlayer";
-// LocalPlayer vtable slot 25 (0xc8/8) is LocalPlayer::tick at RVA 0x6540bf4.
-// Slot 0x700/8 (224) at 0x65424ec is setContainerManagerModel(shared_ptr), not the tick.
-constexpr size_t kLocalPlayerTickVtableSlot = 0xc8 / sizeof(void *);  // 25
-constexpr uintptr_t kLocalPlayerTickRva = 0x6540bf4;
 
-// 1.21.80 helper RVAs, all relative to the loaded libminecraftpe.so.
-constexpr uintptr_t kSlotInfoPayloadRva = 0xaaf23c8;  // copy net-id payload from stack+0x80
-constexpr uintptr_t kStackNetIdRva = 0xb9fa624;       // add x0, x0, #0x80 ; ret
-constexpr uintptr_t kGuardRva = 0xab04034;            // ItemStackRequest guard / beginRequest
-constexpr uintptr_t kFinishRva = 0xab0405c;           // endRequest + push to outgoing queue
-constexpr uintptr_t kAddActionRva = 0xab04094;        // addRequestAction wrapper (0xaaf82a4)
-constexpr uintptr_t kSwapFactoryRva = 0xabb2a0c;      // make_unique<ItemStackRequestActionSwap>
+// Vtable slots of LocalPlayer (RTTI "11LocalPlayer").
+constexpr size_t kTickVtableSlot = 0xc8 / sizeof(void *);        // 25
+constexpr size_t kActorEventVtableSlot = 0x230 / sizeof(void *); // 70
 
-// LocalPlayer::tick entry: str d8, [sp, #-0x70]!; stp x29, x30, [sp, #0x10];
-// add x29, sp, #0x10; stp x28, x27, [sp, #0x20]; stp x26, x25, [sp, #0x30];
-// stp x24, x23, [sp, #0x40]; stp x22, x21, [sp, #0x50]; stp x20, x19, [sp, #0x60];
-// sub sp, sp, #0x270; mrs x25, tpidr_el0; mov x19, x0; ldr x8, [x25, #0x28];
-// stur x8, [x29, #-0x20]; ldrb w8, [x0, #0xdc8]
+// 1.21.80 RVAs (file offsets) relative to the loaded libminecraftpe.so.
+constexpr uintptr_t kTickRva = 0x6540bf4;         // LocalPlayer::tick
+constexpr uintptr_t kActorEventRva = 0x654a460;   // LocalPlayer::handleActorEvent
+constexpr uintptr_t kGetOffhandRva = 0xaf736fc;   // getOffhandSlot(player) -> ItemStack const&
+constexpr uintptr_t kIsItemRva = 0xb9e2b60;       // isItem(stack, HashedString const*, bool)
+constexpr uintptr_t kPlaceFactoryRva = 0xabb2934; // make_unique<ItemStackRequestActionPlace>
+constexpr uintptr_t kSwapFactoryRva = 0xabb2a0c;  // make_unique<ItemStackRequestActionSwap>
+constexpr uintptr_t kGuardRva = 0xab04034;        // ItemStackRequest guard / beginRequest
+constexpr uintptr_t kFinishRva = 0xab0405c;       // endRequest + push to outgoing queue
+constexpr uintptr_t kAddActionRva = 0xab04094;    // addRequestAction wrapper
+constexpr uintptr_t kSlotInfoPayloadRva = 0xaaf23c8; // copy net-id payload from stack+0x80
+constexpr uintptr_t kStackNetIdRva = 0xb9fa624;   // add x0, x0, #0x80 ; ret
+
+// Global pointer slot -> static HashedString("minecraft:totem_of_undying");
+// also holds the expected 64-bit hash for a runtime sanity check.
+constexpr uintptr_t kTotemHashSlotRva = 0xeb6d1a0;
+constexpr uint64_t kTotemHash = 0x4f6f857bc820ff04ull;
+
+// Entry byte prefixes used to verify that the loaded library matches the 1.21.80 profile.
+// LocalPlayer::tick: str d8,[sp,#-0x70]!; stp x29,x30,[sp,#0x10]; ...; ldrb w8,[x0,#0xdc8]
 constexpr uint8_t kTickEntry[] = {
     0xe8, 0x0f, 0x19, 0xfc, 0xfd, 0x7b, 0x01, 0xa9,
     0xfd, 0x43, 0x00, 0x91, 0xfc, 0x6f, 0x02, 0xa9,
@@ -83,15 +93,47 @@ constexpr uint8_t kTickEntry[] = {
     0xf3, 0x03, 0x00, 0xaa, 0x28, 0x17, 0x40, 0xf9,
 };
 
-constexpr uint8_t kSlotInfoPayloadEntry[] = {
-    0xff, 0x43, 0x01, 0xd1, 0xfd, 0x7b, 0x02, 0xa9,
-    0xfd, 0x83, 0x00, 0x91, 0xf5, 0x1b, 0x00, 0xf9,
-    0xf4, 0x4f, 0x04, 0xa9, 0x55, 0xd0, 0x3b, 0xd5,
-    0x09, 0x00, 0x80, 0x12, 0xa8, 0x16, 0x40, 0xf9,
+// LocalPlayer::handleActorEvent: sub sp,sp,#0xb0; str d8,[sp,#0x70]; ...
+constexpr uint8_t kActorEventEntry[] = {
+    0xff, 0xc3, 0x02, 0xd1, 0xe8, 0x3b, 0x00, 0xfd,
+    0xfd, 0xfb, 0x07, 0xa9, 0xfd, 0xe3, 0x01, 0x91,
+    0xf7, 0x47, 0x00, 0xf9, 0xf6, 0x57, 0x09, 0xa9,
+    0xf4, 0x4f, 0x0a, 0xa9, 0x57, 0xd0, 0x3b, 0xd5,
+    0x29, 0x1c, 0x00, 0x12, 0xf4, 0x03, 0x02, 0x2a,
+    0xf5, 0x03, 0x01, 0x2a, 0xf3, 0x03, 0x00, 0xaa,
 };
 
-constexpr uint8_t kStackNetIdEntry[] = {
-    0x00, 0x00, 0x02, 0x91, 0xc0, 0x03, 0x5f, 0xd6,
+// getOffhandSlot trampoline: stp x29,x30,[sp,#-0x10]!; add x0,x0,#8; bl ...; ldr x8,[x0];
+// mov w1,#1; ldr x2,[x8,#0x40]; ldp ...; br x2
+constexpr uint8_t kGetOffhandEntry[] = {
+    0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91,
+    0x00, 0x20, 0x00, 0x91, 0x98, 0x38, 0xf3, 0x97,
+    0x08, 0x00, 0x40, 0xf9, 0x21, 0x00, 0x80, 0x52,
+    0x02, 0x21, 0x40, 0xf9, 0xfd, 0x7b, 0xc1, 0xa8,
+    0x40, 0x00, 0x1f, 0xd6,
+};
+
+// isItem 0xb9e2b60: stp x29,x30,[sp,#-0x20]!; ...; tbz w2,#0 ...
+constexpr uint8_t kIsItemEntry[] = {
+    0xfd, 0x7b, 0xbe, 0xa9, 0xf3, 0x0b, 0x00, 0xf9,
+    0xfd, 0x03, 0x00, 0x91, 0xf3, 0x03, 0x00, 0xaa,
+    0xc2, 0x01, 0x00, 0x36, 0xe0, 0x03, 0x01, 0xaa,
+    0xf0, 0xb7, 0x9a, 0x94, 0xe8, 0x03, 0x00, 0xaa,
+};
+
+// makePlace 0xabb2934: stp x29,x30,[sp,#-0x40]!; ...; mov w0,#0x60
+constexpr uint8_t kPlaceFactoryEntry[] = {
+    0xfd, 0x7b, 0xbc, 0xa9, 0xf7, 0x0b, 0x00, 0xf9,
+    0xfd, 0x03, 0x00, 0x91, 0xf6, 0x57, 0x02, 0xa9,
+    0xf4, 0x4f, 0x03, 0xa9, 0xf7, 0x03, 0x00, 0xaa,
+    0x00, 0x0c, 0x80, 0x52, 0xf5, 0x03, 0x02, 0xaa,
+};
+
+constexpr uint8_t kSwapFactoryEntry[] = {
+    0xfd, 0x7b, 0xbd, 0xa9, 0xf6, 0x57, 0x01, 0xa9,
+    0xfd, 0x03, 0x00, 0x91, 0xf4, 0x4f, 0x02, 0xa9,
+    0xf6, 0x03, 0x00, 0xaa, 0x00, 0x0c, 0x80, 0x52,
+    0xf5, 0x03, 0x01, 0xaa,
 };
 
 constexpr uint8_t kGuardEntry[] = {
@@ -113,32 +155,40 @@ constexpr uint8_t kAddActionEntry[] = {
     0x53, 0xd0, 0x3b, 0xd5,
 };
 
-constexpr uint8_t kSwapFactoryEntry[] = {
-    0xfd, 0x7b, 0xbd, 0xa9, 0xf6, 0x57, 0x01, 0xa9,
-    0xfd, 0x03, 0x00, 0x91, 0xf4, 0x4f, 0x02, 0xa9,
-    0xf6, 0x03, 0x00, 0xaa, 0x00, 0x0c, 0x80, 0x52,
-    0xf5, 0x03, 0x01, 0xaa,
+constexpr uint8_t kSlotInfoPayloadEntry[] = {
+    0xff, 0x43, 0x01, 0xd1, 0xfd, 0x7b, 0x02, 0xa9,
+    0xfd, 0x83, 0x00, 0x91, 0xf5, 0x1b, 0x00, 0xf9,
+    0xf4, 0x4f, 0x04, 0xa9, 0x55, 0xd0, 0x3b, 0xd5,
+    0x09, 0x00, 0x80, 0x12, 0xa8, 0x16, 0x40, 0xf9,
 };
 
-// LocalPlayer / PlayerInventory layout on 1.21.80.
-constexpr size_t kPlayerItemStackNetManager = 0x9e8;
-constexpr size_t kPlayerInventory = 0x580;
-constexpr size_t kPlayerInventoryOffhand = 0x18;   // embedded ItemStack
-constexpr size_t kPlayerInventoryContainer = 0xb8; // Inventory*
-constexpr size_t kInventoryItemsBegin = 0x140;     // std::vector<ItemStack>
+constexpr uint8_t kStackNetIdEntry[] = {
+    0x00, 0x00, 0x02, 0x91, 0xc0, 0x03, 0x5f, 0xd6,
+};
+
+// 1.21.80 layouts.
+constexpr size_t kPlayerItemStackNetManager = 0x9e8; // ItemStackNetManagerClient*
+constexpr size_t kPlayerInventory = 0x580;           // PlayerInventory*
+constexpr size_t kPlayerInventoryContainer = 0xb8;   // Inventory*
+constexpr size_t kInventoryItemsBegin = 0x140;       // std::vector<ItemStack>
 constexpr size_t kInventoryItemsEnd = 0x148;
 constexpr size_t kItemStackStride = 0x98;
-constexpr size_t kItemStackHandle = 0x08;          // handle -> [handle] = Item*
-constexpr size_t kItemStackNetIdOffset = 0x80;     // ItemStack extra part (net-id payload)
-constexpr size_t kItemNameString = 0xb0;           // Item+0xa8 HashedString, std::string at +0xb0
+constexpr size_t kItemStackHandle = 0x08;            // handle -> [handle] = Item*
+constexpr size_t kItemStackCount = 0x24;             // short count
+constexpr size_t kItemStackNetIdOffset = 0x80;       // net-id payload tail
 constexpr size_t kInventorySlots = 36;
 constexpr size_t kHotbarSlots = 9;
 
-// ContainerId values of the 1.21.80 container models.
+// Container ids of the 1.21.80 container models (verified via their ctors + slot mapping:
+// InventoryContainerModel::getSlot(29, slot) = Inventory::getItem(9 + slot), hotbar -> 0 + slot).
 constexpr uint8_t kContainerHotbar = 28;
 constexpr uint8_t kContainerInventory = 29;
 constexpr uint8_t kContainerOffhand = 34;
 constexpr uint8_t kOffhandSlot = 1;
+
+constexpr int kActorEventTotem = 0x41;
+constexpr uint64_t kPendingWindowMs = 1000; // wait for the server's slot update after the event
+constexpr uint64_t kCooldownMs = 500;
 
 // ItemStackNetManagerClient request guard object (16 bytes): {mgr, bool active}.
 struct RequestGuard {
@@ -147,34 +197,40 @@ struct RequestGuard {
   uint8_t pad[7];
 };
 
-// SlotInfo (0x28 bytes) as serialized by the item-stack-request codec.
+// SlotInfo (0x28 bytes) as serialized by the item-stack-request codec:
+//   +0x00 u8 containerId, +0x04 i32 netIdRaw, +0x08 i32 hasValue, +0x0c u8 slot,
+//   +0x10 payload[0x10] (net-id variant values), +0x20 i32 variant type.
 struct SlotInfo {
-  uint8_t containerId;  // +0x00
+  uint8_t containerId;
   uint8_t pad0[3];
-  int32_t rawId;        // +0x04
-  uint8_t hasValue;     // +0x08
+  int32_t rawId;
+  uint8_t hasValue;
   uint8_t pad1[3];
-  uint8_t slot;         // +0x0c
+  uint8_t slot;
   uint8_t pad2[3];
-  uint8_t payload[0x10]; // +0x10 net-id payload
-  int32_t variant;      // +0x20
+  uint8_t payload[0x10];
+  int32_t variant;
   uint8_t pad3[4];
 };
 static_assert(sizeof(SlotInfo) == 0x28, "SlotInfo layout");
 static_assert(sizeof(RequestGuard) == 16, "RequestGuard layout");
 
 // Non-trivial return type so the compiler passes the hidden return slot in x8, matching the
-// AAPCS64 C++ ABI of 0xabb2a0c. The destructor deliberately does not free: 0xab04094 moves the
-// action out of this storage (and clears it) before taking ownership.
+// AAPCS64 C++ ABI of the factories. The destructor deliberately does not free: 0xab04094 moves
+// the action out of this storage before taking ownership.
 struct ActionSlot {
   void *action;
   ~ActionSlot() {}
 };
 
-using LocalPlayerTickFn = void (*)(void *);
+using TickFn = void (*)(void *);
+using ActorEventFn = void (*)(void *, int, int);
+using GetOffhandFn = const void *(*)(void *);
+using IsItemFn = bool (*)(const void *, const void *, bool);
 using GuardFn = void (*)(RequestGuard *, void *);
 using FinishFn = void (*)(RequestGuard *);
 using AddActionFn = void (*)(RequestGuard *, ActionSlot *);
+using PlaceFactoryFn = ActionSlot (*)(const int32_t *, const SlotInfo *, const SlotInfo *);
 using SwapFactoryFn = ActionSlot (*)(const SlotInfo *, const SlotInfo *);
 using SlotInfoPayloadFn = void (*)(void *, void *);
 using StackNetIdFn = void *(*)(void *);
@@ -183,15 +239,22 @@ std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_installAttempted{false};
 
-LocalPlayerTickFn g_tickOrig = nullptr;
+TickFn g_tickOrig = nullptr;
+ActorEventFn g_actorEventOrig = nullptr;
+GetOffhandFn g_getOffhand = nullptr;
+IsItemFn g_isItem = nullptr;
 GuardFn g_guard = nullptr;
 FinishFn g_finish = nullptr;
 AddActionFn g_addAction = nullptr;
+PlaceFactoryFn g_placeFactory = nullptr;
 SwapFactoryFn g_swapFactory = nullptr;
 SlotInfoPayloadFn g_slotInfoPayload = nullptr;
 StackNetIdFn g_stackNetId = nullptr;
+const void *g_totemHashString = nullptr;
 
-// Game-thread only (rendezvous inside the hook), kept atomic for clean visibility.
+// Game-thread only (rendezvous inside the hooks), kept atomic for clean visibility.
+std::atomic<bool> g_pending{false};
+std::atomic<uint64_t> g_pendingDeadlineMs{0};
 std::atomic<uint64_t> g_nextAllowedMs{0};
 std::atomic<int> g_lastLoggedState{-1};
 
@@ -267,67 +330,17 @@ inline T load(const void *base, size_t offset) {
   return value;
 }
 
-// libc++ std::string (24 bytes), verified against 0x5397fac / 0xe0907f4:
-//   ldp x10, x9, [x1, #8] ; ldrb w8, [x1] ; tst w8, #1 ; lsr x8, w8, #1
-//   csinc x1, x9, x1, ne ; csel x2, x8, x10, eq
-// short form: size = first >> 1, characters inline from +1.
-// long form:  flag in bit 0 of +0, size at +8, data pointer at +16.
-bool readStdString(const uint8_t *str, char *out, size_t cap) {
-  if (cap == 0) return false;
-  out[0] = '\0';
-  const uint8_t first = str[0];
-  const char *data;
-  size_t len;
-  if ((first & 1) != 0) {
-    len = load<size_t>(str, 8);
-    const void *ptr = load<const void *>(str, 16);
-    if (ptr == nullptr || len == 0 || len >= cap) return false;
-    data = static_cast<const char *>(ptr);
-  } else {
-    len = static_cast<size_t>(first) >> 1;
-    if (len == 0 || len >= cap) return false;
-    data = reinterpret_cast<const char *>(str + 1);
-  }
-  std::memcpy(out, data, len);
-  out[len] = '\0';
-  return true;
+inline bool isTotemStack(const void *stack) {
+  return g_isItem != nullptr && stack != nullptr &&
+         g_isItem(stack, g_totemHashString, false);
 }
 
-// Returns the item's full identifier string ("minecraft:totem_of_undying") into out.
-bool itemFullName(const void *item, char *out, size_t cap) {
-  if (!readStdString(static_cast<const uint8_t *>(item) + kItemNameString, out, cap)) {
-    return false;
-  }
-  return true;
-}
-
-bool isTotemItem(const void *item) {
-  if (item == nullptr) return false;
-  // Basic sanity: the vtable pointer must point into a readable module segment.
-  const void *vtable = load<const void *>(item, 0);
-  if (vtable == nullptr || !isReadable(vtable)) return false;
-  char name[64];
-  if (!itemFullName(item, name, sizeof(name))) return false;
-  // Item ctor builds "minecraft:" + short name as a HashedString at Item+0xa8 (std::string at
-  // +0xb0). Accept the short form as well in case a stack refers to an item registered without
-  // a namespace.
-  return std::strcmp(name, "minecraft:totem_of_undying") == 0 ||
-         std::strcmp(name, "totem_of_undying") == 0;
-}
-
-bool stackItem(const void *stack, void **outItem) {
+// An ItemStack is empty when it has no item handle (stack+0x08 -> pointer whose first word is
+// the Item*, verified in 0xb9e2b60 / 0xac9e024 / 0xb9ff66c).
+inline bool stackIsEmpty(const void *stack) {
   const void *handle = load<const void *>(stack, kItemStackHandle);
-  if (handle == nullptr) return false;
-  const void *item = load<const void *>(handle, 0);
-  if (item == nullptr) return false;
-  *outItem = const_cast<void *>(item);
-  return true;
-}
-
-bool isTotemStack(const void *stack) {
-  void *item = nullptr;
-  if (!stackItem(stack, &item)) return false;
-  return isTotemItem(item);
+  if (handle == nullptr) return true;
+  return load<const void *>(handle, 0) == nullptr;
 }
 
 void setStateAndLog(int state, const char *message) {
@@ -336,21 +349,23 @@ void setStateAndLog(int state, const char *message) {
   if (message != nullptr) LOGI("%s", message);
 }
 
-// Reason codes for the state-change log (one line per state change, tag LeviAutoTotem):
-//   0 no totem in inventory, 1 previous request still queued, 2 offhand already holds a
-//   totem, 3 swap action allocation failed, 4 request queued, 5 net manager send flag
-//   (mgr+8) is off, 6 no net manager, 7 request already open (mgr+0x60), 8 cooldown,
-//   9 no player inventory, 10 no inventory container, 11 unexpected inventory vector,
-//   12 request guard not active.
-void trySwapTotem(void *self) {
+// Tries to refill the offhand. Called from the tick hook while a totem activation is pending.
+void tryRefill(void *self, uint64_t now) {
+  // Reads offhand through the game's own getter (0xaf736fc -> ItemStack const&).
+  const void *offhand = g_getOffhand(self);
+  if (offhand == nullptr) return;
+
+  // A totem is still in the offhand: either the server's slot update has not arrived yet or the
+  // totem really remains (e.g. the stack had more than one). Keep waiting until the window ends.
+  if (isTotemStack(offhand)) return;
+
   const uintptr_t mgr = load<uintptr_t>(self, kPlayerItemStackNetManager);
   if (mgr == 0) {
     setStateAndLog(6, "No ItemStackNetManagerClient yet");
     return;
   }
-  // 0xaaf3bb0 (vtable+0x10) = ldrb w0,[x0,#8] ; ret. sendPending (0xaaf80dc) tests this
-  // byte through the vtable and drops the outgoing queue when it is zero, so it must be
-  // read as a single byte (mgr+9 is always 1 from the constructor and must not leak in).
+  // 0xaaf3bb0 (vtable+0x10) = ldrb w0,[x0,#8] ; ret. sendPending (0xaaf80dc) tests this byte
+  // through the vtable and drops the outgoing queue when it is zero.
   if (load<uint8_t>(reinterpret_cast<const void *>(mgr), 8) == 0) {
     setStateAndLog(5, "ItemStackNetManagerClient cannot send requests (flag +8 is off)");
     return;
@@ -371,14 +386,8 @@ void trySwapTotem(void *self) {
     setStateAndLog(9, "Player inventory is not available yet");
     return;
   }
-  const uintptr_t offhandStack = playerInv + kPlayerInventoryOffhand;
-  if (isTotemStack(reinterpret_cast<const void *>(offhandStack))) {
-    setStateAndLog(2, "Offhand already holds a totem");
-    return;
-  }
-
   const uintptr_t inventory = load<uintptr_t>(reinterpret_cast<const void *>(playerInv),
-                                              kPlayerInventoryContainer);
+                                             kPlayerInventoryContainer);
   if (inventory == 0) {
     setStateAndLog(10, "Inventory container is not available yet");
     return;
@@ -389,88 +398,126 @@ void trySwapTotem(void *self) {
                                         kInventoryItemsEnd);
   if (begin == 0 || end <= begin) {
     setStateAndLog(11, "Inventory vector is empty or invalid");
+    g_pending.store(false, std::memory_order_release);
     return;
   }
-  size_t count = (end - begin) / kItemStackStride;
-  if (count > kInventorySlots) {
-    setStateAndLog(11, "Inventory vector is larger than 36 stacks");
+  const uintptr_t bytes = end - begin;
+  if (bytes > kInventorySlots * kItemStackStride || bytes % kItemStackStride != 0) {
+    setStateAndLog(11, "Inventory vector has an unexpected size");
+    g_pending.store(false, std::memory_order_release);
     return;
   }
+  const size_t count = bytes / kItemStackStride;
 
-  const void *srcStack = nullptr;
+  uintptr_t srcStack = 0;
   size_t srcIndex = 0;
   for (size_t i = 0; i < count; ++i) {
-    const void *stack = reinterpret_cast<const void *>(begin + i * kItemStackStride);
-    if (isTotemStack(stack)) {
+    const uintptr_t stack = begin + i * kItemStackStride;
+    if (isTotemStack(reinterpret_cast<const void *>(stack))) {
       srcStack = stack;
       srcIndex = i;
       break;
     }
   }
-  if (srcStack == nullptr) {
+  if (srcStack == 0) {
+    g_pending.store(false, std::memory_order_release);
     setStateAndLog(0, "No totem of undying found in inventory");
     return;
   }
 
-  const uint64_t now = nowMs();
   if (now < g_nextAllowedMs.load(std::memory_order_relaxed)) {
     setStateAndLog(8, "Cooldown between requests");
     return;
   }
 
-  const uint8_t srcContainer =
-      srcIndex < kHotbarSlots ? kContainerHotbar : kContainerInventory;
-  const uint8_t srcSlot = static_cast<uint8_t>(srcIndex);
-
-  // SlotInfo fields mirror 0xabb25cc: containerId (+0) and rawId (+4) come from the
-  // container model description (rawId is 0 for the player inventory/offhand models,
-  // see 0xabe7e90/0xab7c4c8: str wzr,[sp,#0xc]), hasValue (+8) is the description byte
-  // (also 0), slot (+0xc) is getSlotOffset()+index, and the net-id payload (+0x10..+0x23,
-  // ending in the -1/no-id variant tag at +0x20) is built by 0xaaf23c8 from stack+0x80.
+  // Slot mapping (verified via InventoryContainerModel 0xabe7f60/0xabe8214 + 0xaaef0d4):
+  //   hotbar    cid 28, slot 0..8   -> Inventory index 0..8
+  //   inventory cid 29, slot 0..26  -> Inventory index 9..35
+  //   offhand   cid 34, slot 1
   SlotInfo src{};
-  src.containerId = srcContainer;
-  src.slot = srcSlot;
-  src.variant = -1;
+  if (srcIndex < kHotbarSlots) {
+    src.containerId = kContainerHotbar;
+    src.slot = static_cast<uint8_t>(srcIndex);
+  } else {
+    src.containerId = kContainerInventory;
+    src.slot = static_cast<uint8_t>(srcIndex - kHotbarSlots);
+  }
   SlotInfo dst{};
   dst.containerId = kContainerOffhand;
   dst.slot = kOffhandSlot;
-  dst.variant = -1;
 
-  g_slotInfoPayload(src.payload, g_stackNetId(const_cast<void *>(srcStack)));
-  g_slotInfoPayload(dst.payload,
-                    g_stackNetId(reinterpret_cast<void *>(offhandStack)));
+  g_slotInfoPayload(src.payload, g_stackNetId(reinterpret_cast<void *>(srcStack)));
+  g_slotInfoPayload(dst.payload, g_stackNetId(const_cast<void *>(offhand)));
+
+  const bool offhandEmpty = stackIsEmpty(offhand);
 
   RequestGuard guard{};
   g_guard(&guard, reinterpret_cast<void *>(mgr));
   if (guard.active == 0) {
-    // Should not happen: we checked *(mgr+0x60) == 0 above. Finish to be safe.
+    // Should not happen: *(mgr+0x60) == 0 was checked above. Finish to be safe.
     g_finish(&guard);
     setStateAndLog(12, "Request guard was not activated");
     return;
   }
 
-  ActionSlot action = g_swapFactory(&src, &dst);
+  ActionSlot action{nullptr};
+  int32_t amount = 0;
+  if (offhandEmpty) {
+    int16_t stackCount = load<int16_t>(reinterpret_cast<const void *>(srcStack),
+                                       kItemStackCount);
+    if (stackCount <= 0) stackCount = 1;
+    amount = static_cast<int32_t>(stackCount);
+    action = g_placeFactory(&amount, &src, &dst);
+  } else {
+    action = g_swapFactory(&src, &dst);
+  }
   if (action.action == nullptr) {
     g_finish(&guard);
-    setStateAndLog(3, "Failed to allocate swap action");
+    setStateAndLog(3, "Failed to allocate request action");
     return;
   }
   g_addAction(&guard, &action);
   g_finish(&guard);
+  action.action = nullptr; // moved into the request by 0xab04094
 
-  g_nextAllowedMs.store(now + 500, std::memory_order_relaxed);
-  setStateAndLog(4, nullptr);
-  LOGI("Sent swap request: totem from index %zu (container %u, slot %u) -> offhand",
-       srcIndex, static_cast<unsigned>(srcContainer),
-       static_cast<unsigned>(srcSlot));
+  g_nextAllowedMs.store(now + kCooldownMs, std::memory_order_relaxed);
+  g_pending.store(false, std::memory_order_release);
+  g_lastLoggedState.store(4, std::memory_order_relaxed);
+  LOGI("Sent %s request: totem idx=%zu (container=%u slot=%u) -> offhand (container=%u slot=%u)%s",
+       offhandEmpty ? "Place" : "Swap", srcIndex,
+       static_cast<unsigned>(src.containerId), static_cast<unsigned>(src.slot),
+       static_cast<unsigned>(dst.containerId), static_cast<unsigned>(dst.slot),
+       offhandEmpty ? "" : " [offhand occupied]");
 }
 
-void localPlayerTickHook(void *self) {
+void tickHook(void *self) {
   if (g_tickOrig != nullptr) {
     g_tickOrig(self);
   }
   if (self == nullptr || !g_enabled.load(std::memory_order_acquire)) return;
-  trySwapTotem(self);
+  if (!g_pending.load(std::memory_order_acquire)) return;
+
+  const uint64_t now = nowMs();
+  if (now > g_pendingDeadlineMs.load(std::memory_order_relaxed)) {
+    g_pending.store(false, std::memory_order_release);
+    LOGI("Pending refill expired: offhand still holds a totem");
+    return;
+  }
+  tryRefill(self, now);
+}
+
+void actorEventHook(void *self, int eventId, int data) {
+  if (g_actorEventOrig != nullptr) {
+    g_actorEventOrig(self, eventId, data);
+  }
+  if (self == nullptr || !g_enabled.load(std::memory_order_acquire)) return;
+  if ((eventId & 0xff) != kActorEventTotem) return;
+
+  const uint64_t deadline = nowMs() + kPendingWindowMs;
+  g_pendingDeadlineMs.store(deadline, std::memory_order_relaxed);
+  g_lastLoggedState.store(-1, std::memory_order_relaxed);
+  g_pending.store(true, std::memory_order_release);
+  LOGI("Local totem activation (ActorEvent 0x41, data=%d) -> pending offhand refill", data);
 }
 
 static std::mutex g_initMutex;
@@ -483,23 +530,37 @@ bool installHooks() {
     return false;
   }
 
-  const uintptr_t target = pl::memory::resolveVtableFunction(
-      kLocalPlayerTypeName, kLocalPlayerTickVtableSlot, "libminecraftpe.so");
-  if (target == 0 || !isExecutable(reinterpret_cast<const void *>(target))) {
-    LOGE("Failed to resolve LocalPlayer::tick: 0x%" PRIxPTR, target);
+  const uintptr_t tickTarget = pl::memory::resolveVtableFunction(
+      kLocalPlayerTypeName, kTickVtableSlot, "libminecraftpe.so");
+  if (tickTarget == 0 || !isExecutable(reinterpret_cast<const void *>(tickTarget))) {
+    LOGE("Failed to resolve LocalPlayer::tick: 0x%" PRIxPTR, tickTarget);
     return false;
   }
-  if (!matchesEntry(target, kTickEntry, sizeof(kTickEntry))) {
-    LOGE("LocalPlayer slot %zu at 0x%" PRIxPTR
+  if (!matchesEntry(tickTarget, kTickEntry, sizeof(kTickEntry))) {
+    LOGE("LocalPlayer::tick slot %zu at 0x%" PRIxPTR
          " did not match the verified 1.21.80 profile",
-         kLocalPlayerTickVtableSlot, target);
+         kTickVtableSlot, tickTarget);
     return false;
   }
-  if (target < kLocalPlayerTickRva) {
-    LOGE("LocalPlayer::tick address 0x%" PRIxPTR " is below its RVA", target);
+  if (tickTarget < kTickRva) {
+    LOGE("LocalPlayer::tick address 0x%" PRIxPTR " is below its RVA", tickTarget);
     return false;
   }
-  const uintptr_t base = target - kLocalPlayerTickRva;
+  const uintptr_t base = tickTarget - kTickRva;
+
+  const uintptr_t eventTarget = pl::memory::resolveVtableFunction(
+      kLocalPlayerTypeName, kActorEventVtableSlot, "libminecraftpe.so");
+  if (eventTarget == 0 || !isExecutable(reinterpret_cast<const void *>(eventTarget))) {
+    LOGE("Failed to resolve LocalPlayer::handleActorEvent: 0x%" PRIxPTR, eventTarget);
+    return false;
+  }
+  if (!matchesEntry(eventTarget, kActorEventEntry, sizeof(kActorEventEntry)) ||
+      eventTarget < kActorEventRva || eventTarget - kActorEventRva != base) {
+    LOGE("LocalPlayer::handleActorEvent slot %zu at 0x%" PRIxPTR
+         " did not match the verified 1.21.80 profile",
+         kActorEventVtableSlot, eventTarget);
+    return false;
+  }
 
   const auto verifyHelper = [base](uintptr_t rva, const uint8_t *entry, size_t size,
                                    const char *name) -> uintptr_t {
@@ -514,6 +575,14 @@ bool installHooks() {
     return addr;
   };
 
+  const uintptr_t getOffhandAddr = verifyHelper(
+      kGetOffhandRva, kGetOffhandEntry, sizeof(kGetOffhandEntry), "getOffhand");
+  const uintptr_t isItemAddr =
+      verifyHelper(kIsItemRva, kIsItemEntry, sizeof(kIsItemEntry), "isItem");
+  const uintptr_t placeFactoryAddr = verifyHelper(
+      kPlaceFactoryRva, kPlaceFactoryEntry, sizeof(kPlaceFactoryEntry), "place factory");
+  const uintptr_t swapFactoryAddr = verifyHelper(
+      kSwapFactoryRva, kSwapFactoryEntry, sizeof(kSwapFactoryEntry), "swap factory");
   const uintptr_t payloadAddr =
       verifyHelper(kSlotInfoPayloadRva, kSlotInfoPayloadEntry,
                    sizeof(kSlotInfoPayloadEntry), "SlotInfo payload");
@@ -527,11 +596,24 @@ bool installHooks() {
   const uintptr_t addAddr =
       verifyHelper(kAddActionRva, kAddActionEntry, sizeof(kAddActionEntry),
                    "addRequestAction");
-  const uintptr_t factoryAddr =
-      verifyHelper(kSwapFactoryRva, kSwapFactoryEntry, sizeof(kSwapFactoryEntry),
-                   "swap factory");
-  if (payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 || finishAddr == 0 ||
-      addAddr == 0 || factoryAddr == 0) {
+  if (getOffhandAddr == 0 || isItemAddr == 0 || placeFactoryAddr == 0 ||
+      swapFactoryAddr == 0 || payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 ||
+      finishAddr == 0 || addAddr == 0) {
+    return false;
+  }
+
+  // Totem HashedString: global slot 0xeb6d1a0 -> static HashedString whose first word is the
+  // 64-bit name hash. Verify it at runtime before trusting it.
+  const uintptr_t totemSlot = base + kTotemHashSlotRva;
+  if (!isReadable(reinterpret_cast<const void *>(totemSlot))) {
+    LOGE("Totem hash slot is not readable: 0x%" PRIxPTR, totemSlot);
+    return false;
+  }
+  const void *totemHashString = load<const void *>(base, kTotemHashSlotRva);
+  if (totemHashString == nullptr || !isReadable(totemHashString) ||
+      load<uint64_t>(totemHashString, 0) != kTotemHash) {
+    LOGE("Totem HashedString at 0x%" PRIxPTR " is not minecraft:totem_of_undying", 
+         reinterpret_cast<uintptr_t>(totemHashString));
     return false;
   }
 
@@ -541,25 +623,39 @@ bool installHooks() {
     return false;
   }
 
+  g_getOffhand = reinterpret_cast<GetOffhandFn>(getOffhandAddr);
+  g_isItem = reinterpret_cast<IsItemFn>(isItemAddr);
+  g_totemHashString = totemHashString;
   g_slotInfoPayload = reinterpret_cast<SlotInfoPayloadFn>(payloadAddr);
   g_stackNetId = reinterpret_cast<StackNetIdFn>(netIdAddr);
   g_guard = reinterpret_cast<GuardFn>(guardAddr);
   g_finish = reinterpret_cast<FinishFn>(finishAddr);
   g_addAction = reinterpret_cast<AddActionFn>(addAddr);
-  g_swapFactory = reinterpret_cast<SwapFactoryFn>(factoryAddr);
+  g_placeFactory = reinterpret_cast<PlaceFactoryFn>(placeFactoryAddr);
+  g_swapFactory = reinterpret_cast<SwapFactoryFn>(swapFactoryAddr);
 
-  if (pl::memory::hook(reinterpret_cast<void *>(target),
-                       reinterpret_cast<void *>(localPlayerTickHook),
+  if (pl::memory::hook(reinterpret_cast<void *>(tickTarget),
+                       reinterpret_cast<void *>(tickHook),
                        reinterpret_cast<void **>(&g_tickOrig)) != 0 ||
       g_tickOrig == nullptr) {
-    LOGE("Failed to install LocalPlayer::tick hook at 0x%" PRIxPTR, target);
+    LOGE("Failed to install LocalPlayer::tick hook at 0x%" PRIxPTR, tickTarget);
+    return false;
+  }
+  if (pl::memory::hook(reinterpret_cast<void *>(eventTarget),
+                       reinterpret_cast<void *>(actorEventHook),
+                       reinterpret_cast<void **>(&g_actorEventOrig)) != 0 ||
+      g_actorEventOrig == nullptr) {
+    LOGE("Failed to install LocalPlayer::handleActorEvent hook at 0x%" PRIxPTR,
+         eventTarget);
     return false;
   }
 
-  LOGI("AutoTotem hooked LocalPlayer::tick at 0x%" PRIxPTR
-       " helpers guard=0x%" PRIxPTR " finish=0x%" PRIxPTR " add=0x%" PRIxPTR
-       " factory=0x%" PRIxPTR " payload=0x%" PRIxPTR,
-       target, guardAddr, finishAddr, addAddr, factoryAddr, payloadAddr);
+  LOGI("AutoTotem hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
+       " helpers getOffhand=0x%" PRIxPTR " isItem=0x%" PRIxPTR " place=0x%" PRIxPTR
+       " swap=0x%" PRIxPTR " guard=0x%" PRIxPTR " finish=0x%" PRIxPTR
+       " add=0x%" PRIxPTR " payload=0x%" PRIxPTR " totemHash=0x%016" PRIx64,
+       tickTarget, eventTarget, getOffhandAddr, isItemAddr, placeFactoryAddr,
+       swapFactoryAddr, guardAddr, finishAddr, addAddr, payloadAddr, kTotemHash);
   return true;
 }
 
@@ -589,8 +685,10 @@ Java_org_levimc_launcher_core_mods_inbuilt_nativemod_AutoTotemMod_nativeSetEnabl
   const bool enable = enabled == JNI_TRUE && g_initialized.load(std::memory_order_acquire);
   g_enabled.store(enable, std::memory_order_release);
   if (!enable) {
-    g_lastLoggedState.store(-1, std::memory_order_relaxed);
+    g_pending.store(false, std::memory_order_release);
+    g_pendingDeadlineMs.store(0, std::memory_order_relaxed);
     g_nextAllowedMs.store(0, std::memory_order_relaxed);
+    g_lastLoggedState.store(-1, std::memory_order_relaxed);
   }
 }
 

@@ -7,11 +7,13 @@ import android.util.Log;
 import org.levimc.launcher.core.minecraft.MinecraftVersionCompatibility;
 
 /**
- * Auto Totem: moves a Totem of Undying into the offhand through the game's own
- * ItemStackRequest pipeline when the offhand is empty or no longer holds a totem.
+ * Auto Totem: refills the offhand with a Totem of Undying after the local player's own totem
+ * activates (ActorEvent 0x41).
  *
- * The native side hooks {@code LocalPlayer::tick} and sends a vanilla Swap request; it never
- * edits inventory memory directly and no game function is called from Java. The hook and the
+ * The native side hooks {@code LocalPlayer::handleActorEvent} (trigger) and
+ * {@code LocalPlayer::tick} (refill) and sends a vanilla ItemStackRequest (Place when the
+ * offhand is empty, Swap when it holds something else, e.g. a shield); it never edits
+ * inventory memory directly and no game function is called from Java. The hook and the
  * offsets it uses were verified against Minecraft 1.21.80 only, so {@link #init()} refuses to
  * install anything on any other build.
  */

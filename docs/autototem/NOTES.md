@@ -1,0 +1,85 @@
+# NOTES — AutoTotem Rebuild (1.21.80, libminecraftpe.so)
+
+Живой журнал находок. Прочитать его первым после сжатия контекста.
+Адреса везде RVA (file offset). VA Ghidra = RVA + 0x100000.
+
+## База
+- Бинарник: `F:\Users\1\Desktop\libminecraftpe.so`, 1.21.80. RVA = file offset; ELF VA == RVA.
+- Инструменты в `F:\Users\1\AppData\Local\Temp\opencode\`: vtinfo.py (ELF/vtable/rela-парсер), gh.py/ghdec.py (HTTP-клиент Ghidra-моста 127.0.0.1:8089, force_decompile принимает RVA? см. ловушку ниже).
+- Релокации: .rela.dyn @ 0xa41000, ~764k записей R_AARCH64_RELATIVE {r_offset=ELF VA слота, addend=RVA метода}. Vtable-слоты в файле нулевые — читать только через релокации.
+
+## HEX-ЛОВУШКИ (проверять арифметику дважды!)
+- 0xbaf7ba0 - 0x100000 = 0xb9f7ba0 (НЕ 0xaaf7ba0 — занимание разряда!). Из-за этого чуть не записал ложный адрес ItemStack ctor.
+- addend релокации = RVA напрямую (не вычитать 0x100000).
+- В numpy-сканах кодирования инструкций маска НЕ должна резать imm-биты (пример: ldr xN,[xM,#0x580] → mask 0xFFFFFC00, не 0xFFC00000). cmp wN,#imm → mask 0xFFFFFC1F.
+- ghdec.dec(rva) шлёт на мост rva+0x100000 (как VA) — это работает: декомпилируется функция с байтами по file offset = rva (проверено многократно: 0xac48080→FUN_0ad48080, 0xb9f7ba0→FUN_0baf7ba0, оба тела совпали с capstone-дизасмом file offset = rva).
+
+## CONFIRMED — триггер
+- LocalPlayer::handleActorEvent RVA 0x654a460; eventId 0x41 → ветка 0x654a5e4.
+- Диспетчер: ClientNetworkHandler::handleActorEvent 0x66f80a4 (Level→actor по runtimeId, vt[+0x230]).
+- Player::handleActorEvent 0xac9a3fc игнорирует 0x41 → чужие тотемы не попадают.
+- Серверный отправитель тотема NOT FOUND статически (все константные методы исчерпаны) — порядок событие/слот-апдейт решается order-independent логикой.
+
+## CONFIRMED — инвентарь
+- **PlayerInventory\* @ Player+0x580** (str x21,[x19,#0x580] в Player ctor 0xac80ed8+0x2234; heap-объект 0xe8 байт).
+- **Player::getSupplies()** = RVA 0xac9e2b8 и 0xac7ac70 (`ldr x0,[x0,#0x580]; ret`).
+- Player ctor 0xac80ed8 вызывается из 0x653e004 (клиент) и 0x94fe128 (ServerPlayer) — общий для обоих.
+- PlayerInventory (0xe8 байт): vtable 0xe89cf08 (RTTI "15PlayerInventory"), вторичная vt 0xe89cf40 @+8;
+  - +0x10 u32 = выбранный слот (передаётся в Inventory::getItem);
+  - +0xb0 byte = флаг (getSelected* проверяют);
+  - +0xb8 = Inventory* (getInventory() = 0xac49110: `ldr x0,[x0,#0xb8]; ret`);
+  - move-ctor 0xac48080: +0x18 конструируется через **ItemStack ctor 0xb9f7ba0** (→ +0x18 — ItemStack, гипотеза offhand: старый код так и читал; ФИНАЛЬНО НЕ ДОКАЗАНО — см. TODO);
+  - +0xc0..+0xe0 вектор<ItemStack> (dtor 0xac480d8: begin +0xc0, end +0xc8, элементы stride 0x98, вызывают vt-dtor).
+- **Inventory** (создаётся в Player ctor: operator_new(0x160), ctor 0xaaed370(this, player, 36, 0xff), vtable 0xe8a4d30):
+  - слоты = vector<ItemStack>: **begin @ +0x140, end @ +0x148**;
+  - **Container::getItem(int slot)** = RVA 0xaaef0dc: `(end-begin)/8*0x286bca1b <= slot ? &static_empty : begin + slot*0x98` (магия 0x286bca1b = деление на 0x98);
+  - 36 слотов = hotbar 0–8 + main 9–35.
+- **sizeof(ItemStack) = 0x98**: ctor 0xb9f7ba0 = `base ctor 0xb9f5040; vtable 0xe982d28; str x8,[x0],#0x80; init(this+0x80)` → 0x80 база + 0x18 хвост.
+- ItemStack layout: vtable 0xe982d28, Item* @ +0x18, short id @ +0x20 (0x7fff=any), short count @ +0x24.
+
+## CONFIRMED — запрос (ItemStackRequest)
+- Билдер: Guard 0xab04034, AddAction 0xab04094, Finish 0xab0405c; запрос 0x48 байт, requestId из DAT_0ed96d5c.
+- Фабрики: makeTake 0xabb29a0 / makePlace 0xabb2934 / makeSwap 0xabb2a0c.
+- Общий ctor экшена 0xab00834: typeId u8 +8, флаги +9/+10, amount +0xb, src-блок +0x10, dst-блок +0x38, объект 0x60 байт.
+- Дескриптор слота 13 байт: {u8 containerId @+0, i32 netIdRaw @+4, i32 hasValue @+8, u8 slot @+0xc}; блок 0x28 байт (13 байт + netId-variant {type i32 @+0x20, val @+0x10/+0x18} = нули → вариант None, сервер сам заполнит netId).
+- Десериализатор 0xaafce88: 0=Take, 1=Place, 2=Swap.
+- vtable Swap-экшена 0xe882eb8 (сериал. +0x28 → 0xab009cc, десериал. +0x30 → 0xab00b54).
+- containerId: **offhand = 34 (0x22)** (OffhandContainerModel ctor 0xab7c4c8, w1=0x22, 1 слот); **hotbar = 28**, **inventory = 29** (InventoryContainerModel ctor 0xabdabcc: 0x1c/9 слотов, 0x1d/27); armor = 6; combined = 12 (36). Совпадает с официальным enum Mojang ContainerEnumName.
+- **Слот offhand = 1** (внешние реализации Pumpkin/Geyser: offhand — слот 1 hand-контейнера, Mainhand=0; 0x22 в запросе, slot=1).
+- ContainerModel base ctor 0xabe2f38: (this, &desc{u8 cid,...}, w2=числоСлотов, w3, w4).
+- UI-путь строит экшены из drag: 0xabb4c98, дескрипторы через FUN_0abd6214(event, 1/2/3).
+- ItemStackNetManagerClient @ LocalPlayer+0x9e8 — существует всегда (создатель 0x653f4b0 из 0x670becc).
+- Старый код мода: см. app/src/main/cpp/inbuiltmods/src/autototem/autototem.cpp (гипотезы, часть подтверждена выше, часть — нет).
+
+## Тотем — идентификация
+- Хэш имени `minecraft:totem_of_undying` = **0x4f6f857bc820ff04** (из static-init: movk-цепочка на 0xb9a3020..0xb9a3044, строка 0x25dddf8).
+- Пул статических HashedString @ 0xecad000 (stride 0x28, запись тотема 0xecad0cc8), инициализация через 0xe0909bc(this, hash64, str), регистрация в __cxa_atexit. Это НЕ реестр предметов.
+- TODO: offset хэша/имени внутри `Item` для сравнения ItemStack→тотем. Вариант-обход: сравнивать по id (short @ ItemStack+0x20), нужен численный id тотема — либо найти в регистрации, либо по Item* через реестр.
+
+## CONFIRMED — offhand доступ и идентификация тотема (финал)
+- **getOffhandSlot = 0xaf736fc(player)** — trampoline: `player+8 → 0xac41968 (резолв объекта из словаря) → obj->vt[0x40](1)` → **ItemStack const&**. Доказано использованием в `Player::setOffhandSlot` (0xac9c694: результат копируется ItemStack copy 0xb9f8378 и передаётся в ctor NetworkItemStackDescriptor 0xb9d10c0), в `Mob::consumeTotem` (0xac8b5d4), `Mob::getEquippedTotem` (0xac9e024).
+- **setOffhandSlot = 0xaf736f4(player, ItemStack const&)** — `mov w2,#1; b 0xaf732e0` (установка слота руки 1).
+- **`Player::setOffhandSlot` = 0xac9c694**: сначала `[player+0x9e8]` (ItemStackNetManagerClient!) vt+0x10 → bool (если true — ручная синхронизация пропускается); строит 2 дескриптора NetworkItemStackDescriptor (старый offhand + новый item), event на player+0x9a0, в конце вызывает 0xaf736f4. ВАЖНО: клиент сам шлёт слот-апдейт через менеджер при setOffhand.
+- **`Mob::getEquippedTotem()` = 0xac9e024**: `offhand=getOffhand(); серия проверок; если isTotem(offhand) → вернуть offhand; иначе selected=0xac48f3c(playerInventory) — если isTotem(selected) → selected; иначе EMPTY (0xecb0518)`.
+- **isTotem-примитив: 0xb9e2b60(stack, HashedString const*, bool)** — «стек — предмет с этим именем». TOTEM HashedString грузится из **[0xeb6d1a0]** (в runtime → &static HashedString @ 0xecadcc8: hash 0x4f6f857bc820ff04 = `minecraft:totem_of_undying`, init 0xb9a3020-0xb9a3044, строка 0x25dddf8). SHIELD HashedString — из [0xeb6ca68] → 0xecad610 (hash 0xa1cd604ea7d4cacf, init 0xb9a26b8-0xb9a26dc, строка 0x2569dd0 `minecraft:shield`) — так делает сам consumeTotem.
+- **Статический пустой ItemStack = 0xecb0518** (RVA). Сравнение стеков: 0xba00838(a, b) (используется с EMPTY).
+- Мелочь: [0xeb6bc08] → тоже 0xecb0518 (EMPTY) — используется в consumeTotem.
+- ВНИМАНИЕ-ловушка: при чтении релокаций из arr[:,3] НЕ путать столбцы: r_offset, r_info (R_AARCH64_RELATIVE=0x403!), r_addend. 0x403 в выводе = info, НЕ addend.
+
+## PlayerInventory +0x18 — закрыто как НЕДОКАЗАННОЕ
+- Прямого доступа `player+0x580 → +0x18` в коде НЕ найдено (единственный кандидат 0xac9d668→add — ложный, add на стеке). offhand живёт в отдельном хранилище (доступ только через 0xaf736f4/0xaf736fc). Для мода это НЕ нужно — геттер/сеттер подтверждены.
+
+## Статус
+- [x] Триггер, дескрипторы, containerId, слоты, билдер запроса — CONFIRMED
+- [x] getOffhand/setOffhand/isTotem/getEquippedTotem — CONFIRMED
+- [x] NOTES.md создан
+- [ ] Ветка autototem-rebuild не создана, код 0%
+- [ ] EVIDENCE.md/STATE.md не обновлены
+- [ ] Сервер примет ли запрос без открытого экрана — только тест на устройстве
+
+## Правила проекта
+- Всё «CONFIRMED» = адрес + дизасм/декомпиляция + объяснение. Кандидаты из старого кода — гипотезы.
+- Не писать «работает», пока пользователь не подтвердил в игре.
+- APK из CI не скачивать; сборка через GitHub Actions Android CI.
+- Ответы по-русски.
+- Этапы из промта: 1) AutoTotem (все 9 случаев), 2) CI, 3) автокликер (ветка autoclicker от autototem-rebuild).
