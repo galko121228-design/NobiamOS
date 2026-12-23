@@ -5,27 +5,51 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: CODE WRITTEN, WAITING FOR CI + IN-GAME TEST
-- [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41.
-- [x] Offhand getter/setter CONFIRMED: 0xaf736fc / 0xaf736f4.
-- [x] isTotem CONFIRMED: 0xb9e2b60 + HashedString [0xeb6d1a0] (hash 0x4f6f857bc820ff04).
-- [x] Инвентарь: Inventory+0x140/+0x148, stride 0x98; маппинг слотов cid 28 (0..8), cid 29 (idx 9..35 → slot idx-9).
-- [x] Запрос: makePlace 0xabb2934 / makeSwap 0xabb2a0c, guard/add/finish.
-- [x] `autototem.cpp` переписан с нуля (хуки tick + handleActorEvent, pending-окно, Place/Swap по состоянию offhand).
-- [ ] CI Android CI (зелёный?)
-- [ ] Тест в игре по 9 сценариям (только на устройстве)
+## Status: REBUILD WRITTEN, WAITING FOR CI + IN-GAME TEST
+- [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
+      0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
+- [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
+      isItem 0xb9e2b60 + HashedString тотема [0xeb6d1a0] / щита [0xeb6ca68] (проверка по хэшу).
+- [x] Инвентарь: Inventory+0x140/+0x148, stride 0x98; selected u32 @ PlayerInventory+0x10;
+      count u8 @ ItemStack+0x22.
+- [x] Слот-адресация: cid 28 slot=idx (0..8), cid 29 slot=RAW idx (9..35, НЕ idx-9),
+      offhand cid 34 slot 1 — подтверждено сериализацией 0xabb25cc; регресс-тест на idx-9 есть.
+- [x] Запрос: guard 0xab04034 / addAction 0xab04094 / finish 0xab0405c; requestId i32 @ request+8;
+      проверка непустого вектора действий после addAction; makeSwap УДАЛЁН из дизайна.
+- [x] Ответ: хук handleItemStackResponse 0xaaf877c (вызов из 0x66f84a8, x1=packet+0x30);
+      элемент stride 0x30: result u8 @0, requestId u32 @+0x10; network-поток пишет только атомики.
+- [x] «Игрок сам в инвентаре» — детект невозможен (пакетов нет, сервер не проверяет) →
+      НЕ реализуется; щит/предметы без срабатывания не трогаются. Конфликт с прежним
+      «триггер только 0x41» задокументирован (EVIDENCE §2): idle-путь ставит тотем в пустую
+      offhand раз в 200 мс.
+- [x] `autototem_core.h` — чистая логика выбора источника/слота; 21 кейс в
+      `tests/autototem_core_test.cpp` (маппинг слотов, Wait/stale, щит→main-hand, idle,
+      invalid selected, amount=1, selectedWasTotem).
+- [x] `autototem.cpp` переписан: хуки tick + handleActorEvent + response; state machine
+      (pending 1000 мс, response timeout 2500 мс, cooldown 400 мс, idle 200 мс, kMaxRetries=2);
+      логи `LeviAutoTotem` по этапам; fail closed на любом несовпадении entry-байтов/хэшей.
+- [x] `android.yml`: шаг «Run native core tests» (g++ -Isrc, все tests/*_test.cpp, после Upload APK).
+- [ ] CI зелёный? (сборка — только через GitHub Actions, локально нет NDK/g++)
+- [ ] Тест в игре по чек-листу (только на устройстве)
 - [ ] Автокликер (ветка `autoclicker` от `autototem-rebuild`)
 
 ## Implementation summary
-- Хук 1: LocalPlayer::tick (slot 25, 0x6540bf4) → разбор pending.
-- Хук 2: LocalPlayer::handleActorEvent (slot 70, 0x654a460): eventId&0xff == 0x41 → pending 1000 мс.
-- tryRefill: offhand = getOffhand(self); isTotem(offhand) → ждать; иначе поиск тотема в 36 слотах;
-  offhand пуст (handle null) → Place(amount=count, src→offhand); иначе Swap(src↔offhand); cooldown 500 мс.
-- Все хелперы верифицируются по entry-байтам; totem HashedString проверяется по хэшу; иначе fail closed.
-- Логи: tag `LeviAutoTotem` (событие, отправка Place/Swap, причины отказа).
+- Хук 1: LocalPlayer::tick (slot 25) — вся логика в игровом потоке: снятие ответа (seq),
+  таймауты, retry-бюджет, idle-скан, чтение offhand/инвентаря, план из autototem_core.h, отправка.
+- Хук 2: LocalPlayer::handleActorEvent (slot 70): eventId&0xff == 0x41 → окно 1000 мс.
+- Хук 3: handleItemStackResponse (0xaaf877c): до orig — bounded-чтение вектора, атомики.
+- Рука = offhand, если там тотем (Wait — обновление ещё не пришло), иначе при щите/иных
+  предметах и при осевшем main-hand тотеме — refill выбранного слота (cid 28 slot=selected,
+  источник никогда не selected, занятый слот не трогаем). Пустая offhand без срабатывания —
+  idle-постановка тотема. Все решения — planRefill(), покрыто тестами.
+- Все хелперы (getOffhand/getSelected/isItem/place/guard/finish/add/payload/netId) и оба
+  HashedString верифицируются по entry-байтам/хэшу; любое несовпадение → fail closed.
+- Логи: хуки → срабатывание → запрос (cid, slot, netId, requestId) → статус ответа
+  (OK/ERROR/timeout, retry N/2, giving up).
 
 ## Next
-1. push ветки `autototem-rebuild`, дождаться Android CI.
-2. Пользователь ставит APK (собирает сам/из CI-артефакта), тестирует 9 сценариев, присылает logcat `LeviAutoTotem`.
-3. По логам поправить (если нужно): порядок/окно, amount, отказ сервера.
-4. Затем ветка `autoclicker` (CPS-модуль: 1..20, ramp 2 сек, сброс на мин, только в игре).
+1. push ветки `autototem-rebuild`, дождаться Android CI (native core tests + APK).
+2. Пользователь тестирует чек-лист (см. EVIDENCE §8) и присылает logcat `LeviAutoTotem`.
+3. По логам править: окно/таймауты, поведение сервера.
+4. Затем ветка `autoclicker` (CPS 1..20 с разгоном, атака тем же путём, что и кнопка —
+   образец attackhook.cpp slot 112 swing).

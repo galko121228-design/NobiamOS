@@ -35,13 +35,16 @@
   - **Container::getItem(int slot)** = RVA 0xaaef0dc: `(end-begin)/8*0x286bca1b <= slot ? &static_empty : begin + slot*0x98` (магия 0x286bca1b = деление на 0x98);
   - 36 слотов = hotbar 0–8 + main 9–35.
 - **sizeof(ItemStack) = 0x98**: ctor 0xb9f7ba0 = `base ctor 0xb9f5040; vtable 0xe982d28; str x8,[x0],#0x80; init(this+0x80)` → 0x80 база + 0x18 хвост.
-- ItemStack layout: vtable 0xe982d28, Item* @ +0x18, short id @ +0x20 (0x7fff=any), short count @ +0x24.
+- ItemStack layout: vtable 0xe982d28, handle @ +0x08 (→ [handle] = Item*), **count u8 @ +0x22**
+  (setCount 0xb9fc20c = `strb w1,[x0,#0x22]`, add 0xb9fc200, sub 0xb9f9664, empty-check 0xb9f45cc),
+  sizeof 0x98; net-id payload tail +0x80. Поля +0x18/+0x20/+0x24 из старого разбора НЕ использовать как count.
 
 ## CONFIRMED — запрос (ItemStackRequest)
 - Билдер: Guard 0xab04034, AddAction 0xab04094, Finish 0xab0405c; запрос 0x48 байт, requestId из DAT_0ed96d5c.
 - Фабрики: makeTake 0xabb29a0 / makePlace 0xabb2934 / makeSwap 0xabb2a0c.
 - Общий ctor экшена 0xab00834: typeId u8 +8, флаги +9/+10, amount +0xb, src-блок +0x10, dst-блок +0x38, объект 0x60 байт.
 - Дескриптор слота 13 байт: {u8 containerId @+0, i32 netIdRaw @+4, i32 hasValue @+8, u8 slot @+0xc}; блок 0x28 байт (13 байт + netId-variant {type i32 @+0x20, val @+0x10/+0x18} = нули → вариант None, сервер сам заполнит netId).
+- **Сериализация SlotInfo 0xabb25cc: `src.slot = srcIndex` — сырой индекс 0..35 (для cid 29 слоты 9..35, НЕ idx-9)**; offset 9 применяется только при чтении контейнера (InventoryContainerModel vt+0xb8: base=9 только для cid 0x1d).
 - Десериализатор 0xaafce88: 0=Take, 1=Place, 2=Swap.
 - vtable Swap-экшена 0xe882eb8 (сериал. +0x28 → 0xab009cc, десериал. +0x30 → 0xab00b54).
 - containerId: **offhand = 34 (0x22)** (OffhandContainerModel ctor 0xab7c4c8, w1=0x22, 1 слот); **hotbar = 28**, **inventory = 29** (InventoryContainerModel ctor 0xabdabcc: 0x1c/9 слотов, 0x1d/27); armor = 6; combined = 12 (36). Совпадает с официальным enum Mojang ContainerEnumName.
@@ -50,6 +53,21 @@
 - UI-путь строит экшены из drag: 0xabb4c98, дескрипторы через FUN_0abd6214(event, 1/2/3).
 - ItemStackNetManagerClient @ LocalPlayer+0x9e8 — существует всегда (создатель 0x653f4b0 из 0x670becc).
 - Старый код мода: см. app/src/main/cpp/inbuiltmods/src/autototem/autototem.cpp (гипотезы, часть подтверждена выше, часть — нет).
+
+## CONFIRMED — ответ сервера (ItemStackResponse)
+- **handleItemStackResponse = 0xaaf877c**, `void(mgr, &vector<ItemStackResponse>)`, вызов из 0x66f84a8 (x1 = packet+0x30).
+- Элемент stride 0x30: result u8 @ +0x00 (0 = OK), requestId u32 @ +0x10. Макс. элементов ограничиваем (64).
+- Хук читает вектор ДО вызова orig (образец: tablist.cpp); в network-потоке только атомики (seq/result/requestId), лог — в tick-хуке.
+- requestId: i32 @ [mgr+0x60]+8 после guard; отрицательный нечётный из DAT_0ed96d5c; 0 = сентинел «нет».
+- addAction молча дропает неудачу → после вызова проверять вектор request+0x30 != +0x38 ДО finish.
+- makeSwap 0xabb2a0c УДАЛЁН из дизайна: щит не трогаем, main-hand refill через Place (cid 28 slot=selected).
+
+## CONFIRMED — «игрок сам в инвентаре» детект невозможен (REFUTED)
+- OpenInventoryPacket / InventoryOpenPacket / PlayerInventoryPacket — 0 вхождений в бинарнике.
+- ContainerOpenPacket/ContainerClosePacket — сервер→клиент, об экране игрока не говорят.
+- Серверный _handleRequestData 0xaafb7b8 не проверяет открытый контейнер.
+- → мод не пытается детектить экран; щит/предметы в offhand без срабатывания не трогаются.
+- Конфликт требований задокументирован: прежнее «триггер только 0x41» отменено новым «idle: пустая offhand → поставить тотем».
 
 ## Тотем — идентификация
 - Хэш имени `minecraft:totem_of_undying` = **0x4f6f857bc820ff04** (из static-init: movk-цепочка на 0xb9a3020..0xb9a3044, строка 0x25dddf8).
@@ -72,10 +90,13 @@
 ## Статус
 - [x] Триггер, дескрипторы, containerId, слоты, билдер запроса — CONFIRMED
 - [x] getOffhand/setOffhand/isTotem/getEquippedTotem — CONFIRMED
-- [x] NOTES.md создан
-- [ ] Ветка autototem-rebuild не создана, код 0%
-- [ ] EVIDENCE.md/STATE.md не обновлены
-- [ ] Сервер примет ли запрос без открытого экрана — только тест на устройстве
+- [x] count u8 @ +0x22; SlotInfo slot = raw index; ответы сервера 0xaaf877c — CONFIRMED
+- [x] NOTES.md / EVIDENCE.md / STATE.md обновлены
+- [x] autototem_core.h (чистая логика, 21 тест в tests/autototem_core_test.cpp)
+- [x] autototem.cpp переписан (хуки tick/actorEvent/response, state machine, ретраи, логи)
+- [x] android.yml: шаг native core tests (g++, все tests/*_test.cpp)
+- [ ] CI зелёный? (проверяет пользователь)
+- [ ] Сервер примет ли Place без открытого экрана, порядок пакетов — только тест на устройстве
 
 ## Правила проекта
 - Всё «CONFIRMED» = адрес + дизасм/декомпиляция + объяснение. Кандидаты из старого кода — гипотезы.

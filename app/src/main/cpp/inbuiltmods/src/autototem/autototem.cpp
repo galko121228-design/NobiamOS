@@ -5,36 +5,47 @@
 //
 // Trigger:
 //   LocalPlayer::handleActorEvent (vtable slot 70 = 0x230/8, RVA 0x654a460) with
-//   ActorEvent 0x41 (totem activation). Player::handleActorEvent (0xac9a3fc, slot 70 of the
-//   Player vtable) ignores 0x41 and RemotePlayer inherits Player, so this slot fires ONLY for the
-//   local player's own totem.
+//   ActorEvent 0x41 (totem activation) opens a refill window (kPendingWindowMs).
+//   LocalPlayer::tick (vtable slot 25 = 0xc8/8, RVA 0x6540bf4) drives the window every game
+//   tick: Level::tick 0xb4bdfe8 walks its actor list and calls vt[+0xc8] for every actor.
 //
-// Refill logic (order-independent w.r.t. the server's slot update packet):
-//   handleActorEventHook: call the original first, then if enabled and eventId == 0x41 arm a
-//   pending refill with a short window (kPendingWindowMs).
-//   tickHook (vtable slot 25 = 0xc8/8, RVA 0x6540bf4): call the original first, then while armed:
-//     offhand = getOffhand(self)            0xaf736fc -> ItemStack const& (offhand slot)
-//     isTotem(offhand)                      -> keep waiting: either the slot update has not arrived
-//                                              yet, or the totem really remains in the offhand
-//     offhand is not a totem:
-//       find a totem among the 36 Inventory slots (vector @ Inventory+0x140/+0x148, stride 0x98)
-//       no totem -> disarm
-//       offhand empty     -> ItemStackRequestActionPlace(amount, src, dst=offhand)
-//       offhand occupied  -> ItemStackRequestActionSwap(src, dst=offhand)   (e.g. shield)
-//     the request goes through the vanilla ItemStackNetManagerClient pipeline:
-//       request guard 0xab04034 -> add action 0xab04094 -> finish 0xab0405c
+// Which hand fired (shield + totem in the main hand):
+//   Mob::consumeTotem 0xac8b5d4 / Mob::getEquippedTotem 0xac9e024 use the offhand first,
+//   then the selected hotbar slot (PlayerInventory+0x10). The refill mirrors that:
+//     offhand still Totem  -> wait (the server's slot update has not arrived yet)
+//     offhand Empty        -> the totem fired from the offhand -> refill the offhand
+//     offhand Shield/Other -> the totem fired from the selected slot -> refill the selected
+//                             hotbar slot; it is never used as the request source while it
+//                             may still be stale, and an occupied slot is never swapped out.
+//   The pure decision logic lives in autototem_core.h and is unit-tested on the host
+//   (tests/autototem_core_test.cpp, run by the Android CI).
 //
-// Item identification:
-//   isItem = 0xb9e2b60(stack, HashedString const*, false). The HashedString of
-//   "minecraft:totem_of_undying" (hash 0x4f6f857bc820ff04) is loaded from the global slot at
-//   RVA 0xeb6d1a0 (the same slot Mob::getEquippedTotem 0xac9e024 uses).
+// Idle behaviour: an empty offhand gets a totem (Place); a shield or any other item in the
+//   offhand is never touched without an activation. NOTE: the previous design triggered only
+//   on ActorEvent 0x41 — the empty-offhand refill supersedes that (see EVIDENCE.md §2 for the
+//   documented conflict). Detecting "the player opened their own inventory" is NOT possible
+//   with confirmed 1.21.80 facts (no packet exists for it), so nothing is guessed here.
+//
+// Request slot addressing (SlotInfo serialization 0xabb25cc):
+//   hotbar index i (0..8) -> container 28, slot i; main-inventory index i (9..35) ->
+//   container 29, slot i (the raw Inventory index, NOT i-9). Offhand -> container 34, slot 1.
+//   A totem always moves amount = 1 (count is a u8 @ ItemStack+0x22, stack size 1).
+//
+// Request lifecycle (ItemStackNetManagerClient @ LocalPlayer+0x9e8):
+//   guard 0xab04034 (beginRequest, requestId i32 @ request+8 from the game's own counter) ->
+//   addAction 0xab04094 (the action must land in the request vector request+0x30/+0x38) ->
+//   finish 0xab0405c (queue @ mgr+0x68). The pending window is NOT cleared after "Sent":
+//   handleItemStackResponse 0xaaf877c (hooked) records result u8 @+0x00 / requestId u32 @+0x10
+//   of every response element (stride 0x30); on an error or a kResponseTimeoutMs timeout the
+//   request is repeated at most kMaxRetries times.
 //
 // Safety:
 //   * hooks are installed at most once and only after every vtable slot, entry prefix and
 //     helper was resolved and byte-verified against the 1.21.80 binary; otherwise fail closed;
-//   * the detours call the original first; no JNI, no allocation, logging only on state changes;
+//   * the detours call the original first; no JNI work, logging only on state changes;
+//   * the response hook only does bounded memory reads and atomic stores;
 //   * nothing touches the inventory when the module is disabled;
-//   * the offhand is READ through the game's own getter; no inventory memory is written directly.
+//   * the offhand/selected slots are READ through the game's own getters.
 #include <android/log.h>
 #include <dlfcn.h>
 #include <elf.h>
@@ -49,6 +60,7 @@
 #include <ctime>
 #include <mutex>
 
+#include "autototem/autototem_core.h"
 #include "pl/memory/Hook.hpp"
 #include "pl/memory/Vtable.hpp"
 
@@ -67,20 +79,23 @@ constexpr size_t kActorEventVtableSlot = 0x230 / sizeof(void *); // 70
 // 1.21.80 RVAs (file offsets) relative to the loaded libminecraftpe.so.
 constexpr uintptr_t kTickRva = 0x6540bf4;         // LocalPlayer::tick
 constexpr uintptr_t kActorEventRva = 0x654a460;   // LocalPlayer::handleActorEvent
+constexpr uintptr_t kResponseHandlerRva = 0xaaf877c; // ItemStackNetManagerClient::handleItemStackResponse
 constexpr uintptr_t kGetOffhandRva = 0xaf736fc;   // getOffhandSlot(player) -> ItemStack const&
+constexpr uintptr_t kGetSelectedRva = 0xac48f3c;  // getSelectedStack(PlayerInventory) -> ItemStack const&
 constexpr uintptr_t kIsItemRva = 0xb9e2b60;       // isItem(stack, HashedString const*, bool)
 constexpr uintptr_t kPlaceFactoryRva = 0xabb2934; // make_unique<ItemStackRequestActionPlace>
-constexpr uintptr_t kSwapFactoryRva = 0xabb2a0c;  // make_unique<ItemStackRequestActionSwap>
 constexpr uintptr_t kGuardRva = 0xab04034;        // ItemStackRequest guard / beginRequest
-constexpr uintptr_t kFinishRva = 0xab0405c;       // endRequest + push to outgoing queue
+constexpr uintptr_t kFinishRva = 0xab0405c;      // endRequest + push to outgoing queue
 constexpr uintptr_t kAddActionRva = 0xab04094;    // addRequestAction wrapper
 constexpr uintptr_t kSlotInfoPayloadRva = 0xaaf23c8; // copy net-id payload from stack+0x80
 constexpr uintptr_t kStackNetIdRva = 0xb9fa624;   // add x0, x0, #0x80 ; ret
 
-// Global pointer slot -> static HashedString("minecraft:totem_of_undying");
-// also holds the expected 64-bit hash for a runtime sanity check.
+// Global pointer slot -> static HashedString("minecraft:totem_of_undying") and
+// static HashedString("minecraft:shield"); both are sanity-checked by hash at runtime.
 constexpr uintptr_t kTotemHashSlotRva = 0xeb6d1a0;
 constexpr uint64_t kTotemHash = 0x4f6f857bc820ff04ull;
+constexpr uintptr_t kShieldHashSlotRva = 0xeb6ca68;
+constexpr uint64_t kShieldHash = 0xa1cd604ea7d4cacfull;
 
 // Entry byte prefixes used to verify that the loaded library matches the 1.21.80 profile.
 // LocalPlayer::tick: str d8,[sp,#-0x70]!; stp x29,x30,[sp,#0x10]; ...; ldrb w8,[x0,#0xdc8]
@@ -101,6 +116,22 @@ constexpr uint8_t kActorEventEntry[] = {
     0xf4, 0x4f, 0x0a, 0xa9, 0x57, 0xd0, 0x3b, 0xd5,
     0x29, 0x1c, 0x00, 0x12, 0xf4, 0x03, 0x02, 0x2a,
     0xf5, 0x03, 0x01, 0x2a, 0xf3, 0x03, 0x00, 0xaa,
+};
+
+// handleItemStackResponse: sub sp,sp,#0x180; stp x29,x30,[sp,#0x120]; add x29,sp,#0x120;
+// stp x28,x27,[sp,#0x130]; stp x26,x25,[sp,#0x140]; stp x24,x23,[sp,#0x150]
+constexpr uint8_t kResponseHandlerEntry[] = {
+    0xff, 0x03, 0x06, 0xd1, 0xfd, 0x7b, 0x12, 0xa9,
+    0xfd, 0x83, 0x04, 0x91, 0xfc, 0x6f, 0x13, 0xa9,
+    0xfa, 0x67, 0x14, 0xa9, 0xf8, 0x5f, 0x15, 0xa9,
+};
+
+// getSelectedStack: ldrb w8,[x0,#0xb0]; cbz w8,+0x10; adrp x0,#0xecb0000;
+// add x0,x0,#0x518; ret
+constexpr uint8_t kGetSelectedEntry[] = {
+    0x08, 0xc0, 0x42, 0x39, 0x88, 0x00, 0x00, 0x34,
+    0x40, 0x03, 0x02, 0x90, 0x00, 0x60, 0x14, 0x91,
+    0xc0, 0x03, 0x5f, 0xd6,
 };
 
 // getOffhandSlot trampoline: stp x29,x30,[sp,#-0x10]!; add x0,x0,#8; bl ...; ldr x8,[x0];
@@ -127,13 +158,6 @@ constexpr uint8_t kPlaceFactoryEntry[] = {
     0xfd, 0x03, 0x00, 0x91, 0xf6, 0x57, 0x02, 0xa9,
     0xf4, 0x4f, 0x03, 0xa9, 0xf7, 0x03, 0x00, 0xaa,
     0x00, 0x0c, 0x80, 0x52, 0xf5, 0x03, 0x02, 0xaa,
-};
-
-constexpr uint8_t kSwapFactoryEntry[] = {
-    0xfd, 0x7b, 0xbd, 0xa9, 0xf6, 0x57, 0x01, 0xa9,
-    0xfd, 0x03, 0x00, 0x91, 0xf4, 0x4f, 0x02, 0xa9,
-    0xf6, 0x03, 0x00, 0xaa, 0x00, 0x0c, 0x80, 0x52,
-    0xf5, 0x03, 0x01, 0xaa,
 };
 
 constexpr uint8_t kGuardEntry[] = {
@@ -169,26 +193,40 @@ constexpr uint8_t kStackNetIdEntry[] = {
 // 1.21.80 layouts.
 constexpr size_t kPlayerItemStackNetManager = 0x9e8; // ItemStackNetManagerClient*
 constexpr size_t kPlayerInventory = 0x580;           // PlayerInventory*
+constexpr size_t kPlayerInventorySelected = 0x10;   // u32 selected hotbar slot 0..8
 constexpr size_t kPlayerInventoryContainer = 0xb8;   // Inventory*
 constexpr size_t kInventoryItemsBegin = 0x140;       // std::vector<ItemStack>
 constexpr size_t kInventoryItemsEnd = 0x148;
 constexpr size_t kItemStackStride = 0x98;
 constexpr size_t kItemStackHandle = 0x08;            // handle -> [handle] = Item*
-constexpr size_t kItemStackCount = 0x24;             // short count
+constexpr size_t kItemStackCount = 0x22;             // u8 count (verified: setCount 0xb9fc20c)
 constexpr size_t kItemStackNetIdOffset = 0x80;       // net-id payload tail
-constexpr size_t kInventorySlots = 36;
-constexpr size_t kHotbarSlots = 9;
 
-// Container ids of the 1.21.80 container models (verified via their ctors + slot mapping:
-// InventoryContainerModel::getSlot(29, slot) = Inventory::getItem(9 + slot), hotbar -> 0 + slot).
-constexpr uint8_t kContainerHotbar = 28;
-constexpr uint8_t kContainerInventory = 29;
-constexpr uint8_t kContainerOffhand = 34;
-constexpr uint8_t kOffhandSlot = 1;
+// ItemStackNetManagerClient fields (verified via its ctor 0xaaf47a8 -> 0xaaf3514 and the
+// request pipeline): +0x08 u8 send flag, +0x60 current request, +0x68 outgoing queue.
+constexpr size_t kMgrSendFlag = 0x08;
+constexpr size_t kMgrCurrentRequest = 0x60;
+constexpr size_t kMgrQueue = 0x68;
+// Request object (0x48 bytes): requestId i32 @ +0x08, action vector begin/end @ +0x30/+0x38.
+constexpr size_t kRequestIdOffset = 0x08;
+constexpr size_t kRequestActionsBegin = 0x30;
+constexpr size_t kRequestActionsEnd = 0x38;
+
+// std::vector<ItemStackResponse> element (verified in handleItemStackResponse 0xaaf877c):
+// stride 0x30, result u8 @ +0x00 (0 = OK), requestId u32 @ +0x10.
+constexpr size_t kResponseStride = 0x30;
+constexpr size_t kResponseResultOffset = 0x00;
+constexpr size_t kResponseRequestIdOffset = 0x10;
+constexpr size_t kMaxResponses = 64;
 
 constexpr int kActorEventTotem = 0x41;
-constexpr uint64_t kPendingWindowMs = 1000; // wait for the server's slot update after the event
-constexpr uint64_t kCooldownMs = 500;
+constexpr uint64_t kPendingWindowMs = 1000;   // wait for the server's slot update after the event
+constexpr uint64_t kResponseTimeoutMs = 2500; // wait for the ItemStackResponse after "Sent"
+constexpr uint64_t kCooldownMs = 400;        // pause between accepted requests
+constexpr uint64_t kIdleScanMs = 200;         // idle refill checks (no activation window open)
+constexpr uint64_t kRetryDelayMs = 250;       // pause before a retry
+constexpr uint64_t kRetryResetMs = 5000;      // a quiet period resets the retry budget
+constexpr int kMaxRetries = 2;                // repeat a failed request at most twice
 
 // ItemStackNetManagerClient request guard object (16 bytes): {mgr, bool active}.
 struct RequestGuard {
@@ -216,7 +254,7 @@ static_assert(sizeof(SlotInfo) == 0x28, "SlotInfo layout");
 static_assert(sizeof(RequestGuard) == 16, "RequestGuard layout");
 
 // Non-trivial return type so the compiler passes the hidden return slot in x8, matching the
-// AAPCS64 C++ ABI of the factories. The destructor deliberately does not free: 0xab04094 moves
+// AAPCS64 C++ ABI of the factory. The destructor deliberately does not free: 0xab04094 moves
 // the action out of this storage before taking ownership.
 struct ActionSlot {
   void *action;
@@ -225,13 +263,14 @@ struct ActionSlot {
 
 using TickFn = void (*)(void *);
 using ActorEventFn = void (*)(void *, int, int);
+using ResponseFn = void (*)(void *, void *);
 using GetOffhandFn = const void *(*)(void *);
+using GetSelectedFn = const void *(*void *);
 using IsItemFn = bool (*)(const void *, const void *, bool);
 using GuardFn = void (*)(RequestGuard *, void *);
 using FinishFn = void (*)(RequestGuard *);
 using AddActionFn = void (*)(RequestGuard *, ActionSlot *);
 using PlaceFactoryFn = ActionSlot (*)(const int32_t *, const SlotInfo *, const SlotInfo *);
-using SwapFactoryFn = ActionSlot (*)(const SlotInfo *, const SlotInfo *);
 using SlotInfoPayloadFn = void (*)(void *, void *);
 using StackNetIdFn = void *(*)(void *);
 
@@ -241,22 +280,37 @@ std::atomic<bool> g_installAttempted{false};
 
 TickFn g_tickOrig = nullptr;
 ActorEventFn g_actorEventOrig = nullptr;
+ResponseFn g_responseOrig = nullptr;
 GetOffhandFn g_getOffhand = nullptr;
+GetSelectedFn g_getSelected = nullptr;
 IsItemFn g_isItem = nullptr;
 GuardFn g_guard = nullptr;
 FinishFn g_finish = nullptr;
 AddActionFn g_addAction = nullptr;
 PlaceFactoryFn g_placeFactory = nullptr;
-SwapFactoryFn g_swapFactory = nullptr;
 SlotInfoPayloadFn g_slotInfoPayload = nullptr;
 StackNetIdFn g_stackNetId = nullptr;
 const void *g_totemHashString = nullptr;
+const void *g_shieldHashString = nullptr;
 
-// Game-thread only (rendezvous inside the hooks), kept atomic for clean visibility.
-std::atomic<bool> g_pending{false};
-std::atomic<uint64_t> g_pendingDeadlineMs{0};
-std::atomic<uint64_t> g_nextAllowedMs{0};
-std::atomic<int> g_lastLoggedState{-1};
+// ---------------------------------------------------------------------------
+// Request lifecycle. The game thread (tick hook) owns everything except the response
+// record; the packet thread only publishes result/requestId/seq behind atomics.
+// ---------------------------------------------------------------------------
+std::atomic<int32_t> g_inFlightId{0};     // requestId of the sent request, 0 = none
+uint64_t g_inFlightDeadlineMs = 0;        // game-thread only
+std::atomic<uint64_t> g_activationUntilMs{0};  // refill window deadline, 0 = closed
+int g_retryCount = 0;                     // retries already performed for the current goal
+uint64_t g_lastFailMs = 0;
+uint64_t g_nextAllowedMs = 0;
+uint64_t g_nextIdleScanMs = 0;
+int g_lastLoggedState = -1;
+bool g_selectedTotemSeen = false;         // selected slot held a totem during this window
+
+std::atomic<uint32_t> g_hookSeq{0};       // bumped by the response hook
+std::atomic<uint32_t> g_seenSeq{0};       // consumed by the tick hook
+std::atomic<int32_t> g_hookRequestId{0};
+std::atomic<int32_t> g_hookResult{0};
 
 uint64_t nowMs() {
   timespec ts;
@@ -330,35 +384,72 @@ inline T load(const void *base, size_t offset) {
   return value;
 }
 
-inline bool isTotemStack(const void *stack) {
-  return g_isItem != nullptr && stack != nullptr &&
-         g_isItem(stack, g_totemHashString, false);
-}
-
-// An ItemStack is empty when it has no item handle (stack+0x08 -> pointer whose first word is
-// the Item*, verified in 0xb9e2b60 / 0xac9e024 / 0xb9ff66c).
-inline bool stackIsEmpty(const void *stack) {
-  const void *handle = load<const void *>(stack, kItemStackHandle);
-  if (handle == nullptr) return true;
-  return load<const void *>(handle, 0) == nullptr;
-}
-
 void setStateAndLog(int state, const char *message) {
-  if (g_lastLoggedState.load(std::memory_order_relaxed) == state) return;
-  g_lastLoggedState.store(state, std::memory_order_relaxed);
+  if (g_lastLoggedState == state) return;
+  g_lastLoggedState = state;
   if (message != nullptr) LOGI("%s", message);
 }
 
-// Tries to refill the offhand. Called from the tick hook while a totem activation is pending.
-void tryRefill(void *self, uint64_t now) {
-  // Reads offhand through the game's own getter (0xaf736fc -> ItemStack const&).
-  const void *offhand = g_getOffhand(self);
-  if (offhand == nullptr) return;
+// Classifies one ItemStack through the game's own isItem (0xb9e2b60).
+autototem::SlotView classifyStack(const void *stack, bool checkShield) {
+  autototem::SlotView view;
+  if (stack == nullptr) return view;
+  const void *handle = load<const void *>(stack, kItemStackHandle);
+  if (handle == nullptr || load<const void *>(handle, 0) == nullptr) return view;
+  view.count = load<uint8_t>(stack, kItemStackCount);
+  if (g_isItem(stack, g_totemHashString, false)) {
+    view.kind = autototem::StackKind::Totem;
+  } else if (checkShield && g_isItem(stack, g_shieldHashString, false)) {
+    view.kind = autototem::StackKind::Shield;
+  } else {
+    view.kind = autototem::StackKind::Other;
+  }
+  return view;
+}
 
-  // A totem is still in the offhand: either the server's slot update has not arrived yet or the
-  // totem really remains (e.g. the stack had more than one). Keep waiting until the window ends.
-  if (isTotemStack(offhand)) return;
+// A failed attempt: retry while the budget lasts, otherwise give up.
+void failAttempt(uint64_t now, const char *why) {
+  g_lastFailMs = now;
+  ++g_retryCount;
+  g_inFlightId.store(0, std::memory_order_release);
+  if (g_retryCount > kMaxRetries) {
+    g_activationUntilMs.store(0, std::memory_order_relaxed);
+    LOGE("Giving up after %d retries: %s", g_retryCount, why);
+    return;
+  }
+  LOGE("Request failed (%s), retry %d/%d", why, g_retryCount, kMaxRetries);
+  g_nextAllowedMs = now + kRetryDelayMs;
+  // Keep the activation window open for the retry.
+  const uint64_t act = g_activationUntilMs.load(std::memory_order_relaxed);
+  if (act != 0 && act < now + kPendingWindowMs / 2) {
+    g_activationUntilMs.store(now + kPendingWindowMs / 2, std::memory_order_relaxed);
+  }
+}
 
+void succeed(uint64_t now) {
+  g_inFlightId.store(0, std::memory_order_release);
+  g_retryCount = 0;
+  g_activationUntilMs.store(0, std::memory_order_relaxed);
+  g_selectedTotemSeen = false;
+  g_nextAllowedMs = now + kCooldownMs;
+}
+
+// Game-thread only: clears the transient refill state (also used when the module is disabled
+// while the game keeps ticking).
+void resetTransientState() {
+  g_inFlightId.store(0, std::memory_order_release);
+  g_activationUntilMs.store(0, std::memory_order_relaxed);
+  g_inFlightDeadlineMs = 0;
+  g_retryCount = 0;
+  g_lastFailMs = 0;
+  g_nextAllowedMs = 0;
+  g_nextIdleScanMs = 0;
+  g_lastLoggedState = -1;
+  g_selectedTotemSeen = false;
+}
+
+void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
+                 uintptr_t itemsBegin, const void *offhand, uintptr_t playerInv) {
   const uintptr_t mgr = load<uintptr_t>(self, kPlayerItemStackNetManager);
   if (mgr == 0) {
     setStateAndLog(6, "No ItemStackNetManagerClient yet");
@@ -366,90 +457,38 @@ void tryRefill(void *self, uint64_t now) {
   }
   // 0xaaf3bb0 (vtable+0x10) = ldrb w0,[x0,#8] ; ret. sendPending (0xaaf80dc) tests this byte
   // through the vtable and drops the outgoing queue when it is zero.
-  if (load<uint8_t>(reinterpret_cast<const void *>(mgr), 8) == 0) {
+  if (load<uint8_t>(reinterpret_cast<const void *>(mgr), kMgrSendFlag) == 0) {
     setStateAndLog(5, "ItemStackNetManagerClient cannot send requests (flag +8 is off)");
     return;
   }
-  // A request is already open.
-  if (load<uintptr_t>(reinterpret_cast<const void *>(mgr), 0x60) != 0) {
+  if (load<uintptr_t>(reinterpret_cast<const void *>(mgr), kMgrCurrentRequest) != 0) {
     setStateAndLog(7, "A request is already open");
     return;
   }
-  // A previous request has not been drained by sendPending yet.
-  if (load<uintptr_t>(reinterpret_cast<const void *>(mgr), 0x68) != 0) {
-    setStateAndLog(1, "Waiting for the previous request to be sent");
+  if (load<uintptr_t>(reinterpret_cast<const void *>(mgr), kMgrQueue) != 0) {
+    setStateAndLog(13, "The outgoing request queue is not drained yet");
     return;
   }
 
-  const uintptr_t playerInv = load<uintptr_t>(self, kPlayerInventory);
-  if (playerInv == 0) {
-    setStateAndLog(9, "Player inventory is not available yet");
-    return;
-  }
-  const uintptr_t inventory = load<uintptr_t>(reinterpret_cast<const void *>(playerInv),
-                                             kPlayerInventoryContainer);
-  if (inventory == 0) {
-    setStateAndLog(10, "Inventory container is not available yet");
-    return;
-  }
-  const uintptr_t begin = load<uintptr_t>(reinterpret_cast<const void *>(inventory),
-                                          kInventoryItemsBegin);
-  const uintptr_t end = load<uintptr_t>(reinterpret_cast<const void *>(inventory),
-                                        kInventoryItemsEnd);
-  if (begin == 0 || end <= begin) {
-    setStateAndLog(11, "Inventory vector is empty or invalid");
-    g_pending.store(false, std::memory_order_release);
-    return;
-  }
-  const uintptr_t bytes = end - begin;
-  if (bytes > kInventorySlots * kItemStackStride || bytes % kItemStackStride != 0) {
-    setStateAndLog(11, "Inventory vector has an unexpected size");
-    g_pending.store(false, std::memory_order_release);
-    return;
-  }
-  const size_t count = bytes / kItemStackStride;
-
-  uintptr_t srcStack = 0;
-  size_t srcIndex = 0;
-  for (size_t i = 0; i < count; ++i) {
-    const uintptr_t stack = begin + i * kItemStackStride;
-    if (isTotemStack(reinterpret_cast<const void *>(stack))) {
-      srcStack = stack;
-      srcIndex = i;
-      break;
-    }
-  }
-  if (srcStack == 0) {
-    g_pending.store(false, std::memory_order_release);
-    setStateAndLog(0, "No totem of undying found in inventory");
-    return;
-  }
-
-  if (now < g_nextAllowedMs.load(std::memory_order_relaxed)) {
-    setStateAndLog(8, "Cooldown between requests");
-    return;
-  }
-
-  // Slot mapping (verified via InventoryContainerModel 0xabe7f60/0xabe8214 + 0xaaef0d4):
-  //   hotbar    cid 28, slot 0..8   -> Inventory index 0..8
-  //   inventory cid 29, slot 0..26  -> Inventory index 9..35
-  //   offhand   cid 34, slot 1
   SlotInfo src{};
-  if (srcIndex < kHotbarSlots) {
-    src.containerId = kContainerHotbar;
-    src.slot = static_cast<uint8_t>(srcIndex);
-  } else {
-    src.containerId = kContainerInventory;
-    src.slot = static_cast<uint8_t>(srcIndex - kHotbarSlots);
-  }
+  src.containerId = plan.srcContainer;
+  src.slot = plan.srcSlot;
   SlotInfo dst{};
-  dst.containerId = kContainerOffhand;
-  dst.slot = kOffhandSlot;
+  dst.containerId = plan.dstContainer;
+  dst.slot = plan.dstSlot;
 
-  g_slotInfoPayload(src.payload, g_stackNetId(reinterpret_cast<void *>(srcStack)));
-  g_slotInfoPayload(dst.payload, g_stackNetId(const_cast<void *>(offhand)));
-
-  const bool offhandEmpty = stackIsEmpty(offhand);
+  const void *srcStack =
+      reinterpret_cast<const void *>(itemsBegin +
+                                     static_cast<size_t>(plan.srcIndex) * kItemStackStride);
+  const void *dstStack = plan.dstContainer == autototem::kContainerOffhand
+                              ? offhand
+                              : g_getSelected(reinterpret_cast<void *>(playerInv));
+  if (dstStack == nullptr) {
+    setStateAndLog(14, "Destination stack is unavailable");
+    return;
+  }
+  g_slotInfoPayload(src.payload, g_stackNetId(const_cast<void *>(srcStack)));
+  g_slotInfoPayload(dst.payload, g_stackNetId(const_cast<void *>(dstStack)));
 
   RequestGuard guard{};
   g_guard(&guard, reinterpret_cast<void *>(mgr));
@@ -459,51 +498,199 @@ void tryRefill(void *self, uint64_t now) {
     setStateAndLog(12, "Request guard was not activated");
     return;
   }
-
-  ActionSlot action{nullptr};
-  int32_t amount = 0;
-  if (offhandEmpty) {
-    int16_t stackCount = load<int16_t>(reinterpret_cast<const void *>(srcStack),
-                                       kItemStackCount);
-    if (stackCount <= 0) stackCount = 1;
-    amount = static_cast<int32_t>(stackCount);
-    action = g_placeFactory(&amount, &src, &dst);
-  } else {
-    action = g_swapFactory(&src, &dst);
+  const uintptr_t request =
+      load<uintptr_t>(reinterpret_cast<const void *>(mgr), kMgrCurrentRequest);
+  if (request == 0) {
+    g_finish(&guard);
+    failAttempt(now, "beginRequest produced no request object");
+    return;
   }
+  const int32_t requestId = load<int32_t>(reinterpret_cast<const void *>(request),
+                                          kRequestIdOffset);
+
+  // A totem always moves exactly one (stack size 1; count is a u8 @ +0x22).
+  int32_t amount = plan.amount;
+  ActionSlot action{nullptr};
+  action = g_placeFactory(&amount, &src, &dst);
   if (action.action == nullptr) {
     g_finish(&guard);
-    setStateAndLog(3, "Failed to allocate request action");
+    failAttempt(now, "the place factory failed");
     return;
   }
   g_addAction(&guard, &action);
+  action.action = nullptr;  // moved into the request by 0xab04094
+  // addRequestAction silently drops invalid actions: the action must really sit in the
+  // request vector (request+0x30/+0x38) before finish() moves the request to the queue.
+  const bool added =
+      load<uintptr_t>(reinterpret_cast<const void *>(request), kRequestActionsBegin) !=
+      load<uintptr_t>(reinterpret_cast<const void *>(request), kRequestActionsEnd);
   g_finish(&guard);
-  action.action = nullptr; // moved into the request by 0xab04094
 
-  g_nextAllowedMs.store(now + kCooldownMs, std::memory_order_relaxed);
-  g_pending.store(false, std::memory_order_release);
-  g_lastLoggedState.store(4, std::memory_order_relaxed);
-  LOGI("Sent %s request: totem idx=%zu (container=%u slot=%u) -> offhand (container=%u slot=%u)%s",
-       offhandEmpty ? "Place" : "Swap", srcIndex,
-       static_cast<unsigned>(src.containerId), static_cast<unsigned>(src.slot),
+  if (!added) {
+    failAttempt(now, "addRequestAction rejected the action");
+    return;
+  }
+  if (requestId == 0) {
+    failAttempt(now, "the request id could not be read");
+    return;
+  }
+
+  g_inFlightId.store(requestId, std::memory_order_release);
+  g_inFlightDeadlineMs = now + kResponseTimeoutMs;
+  g_nextAllowedMs = now + kCooldownMs;
+  g_lastLoggedState = 4;
+  LOGI("Request #%d Place: src cid=%u slot=%u netId[var=%d val=0x%016" PRIx64
+       "] -> dst cid=%u slot=%u (srcIdx=%d srcCount=%u dstHotbar=%d)",
+       requestId, static_cast<unsigned>(src.containerId), static_cast<unsigned>(src.slot),
+       load<int32_t>(&src, 0x20), load<uint64_t>(&src, 0x10),
        static_cast<unsigned>(dst.containerId), static_cast<unsigned>(dst.slot),
-       offhandEmpty ? "" : " [offhand occupied]");
+       plan.srcIndex, static_cast<unsigned>(load<uint8_t>(srcStack, kItemStackCount)),
+       plan.dstHotbar);
 }
 
 void tickHook(void *self) {
   if (g_tickOrig != nullptr) {
     g_tickOrig(self);
   }
-  if (self == nullptr || !g_enabled.load(std::memory_order_acquire)) return;
-  if (!g_pending.load(std::memory_order_acquire)) return;
-
-  const uint64_t now = nowMs();
-  if (now > g_pendingDeadlineMs.load(std::memory_order_relaxed)) {
-    g_pending.store(false, std::memory_order_release);
-    LOGI("Pending refill expired: offhand still holds a totem");
+  if (self == nullptr) return;
+  if (!g_enabled.load(std::memory_order_acquire)) {
+    // The disable reset runs on the game thread (the JNI setter stays light and atomic).
+    if (g_inFlightId.load(std::memory_order_relaxed) != 0 ||
+        g_activationUntilMs.load(std::memory_order_relaxed) != 0 ||
+        g_nextAllowedMs != 0 || g_retryCount != 0 || g_lastLoggedState != -1) {
+      resetTransientState();
+    }
     return;
   }
-  tryRefill(self, now);
+  if (!g_initialized.load(std::memory_order_acquire)) return;
+  const uint64_t now = nowMs();
+
+  // 1) Consume the latest response recorded by the response hook.
+  const uint32_t seq = g_hookSeq.load(std::memory_order_acquire);
+  if (seq != g_seenSeq.load(std::memory_order_relaxed)) {
+    g_seenSeq.store(seq, std::memory_order_relaxed);
+    if (g_inFlightId.load(std::memory_order_relaxed) != 0) {
+      const int32_t result = g_hookResult.load(std::memory_order_relaxed);
+      const int32_t id = g_hookRequestId.load(std::memory_order_relaxed);
+      if (result == 0) {
+        LOGI("Response for request #%d: OK", id);
+        succeed(now);
+      } else {
+        LOGE("Response for request #%d: ERROR result=%d", id, result);
+        failAttempt(now, "the server rejected the request");
+      }
+      return;
+    }
+  }
+
+  // 2) The pending window is NOT cleared after "Sent": wait for the response or time out.
+  if (g_inFlightId.load(std::memory_order_relaxed) != 0) {
+    if (now > g_inFlightDeadlineMs) {
+      failAttempt(now, "no ItemStackResponse before the timeout");
+    } else {
+      setStateAndLog(2, "Waiting for the ItemStackResponse");
+    }
+    return;
+  }
+
+  // 3) A quiet period restores the retry budget.
+  if (g_retryCount > 0 && now - g_lastFailMs > kRetryResetMs) g_retryCount = 0;
+  if (now < g_nextAllowedMs) {
+    setStateAndLog(8, "Cooldown between requests");
+    return;
+  }
+
+  // 4) Activation window.
+  uint64_t act = g_activationUntilMs.load(std::memory_order_relaxed);
+  if (act != 0 && now > act) {
+    g_activationUntilMs.store(0, std::memory_order_relaxed);
+    g_selectedTotemSeen = false;
+    act = 0;
+    LOGI("Refill window expired");
+  }
+  const bool activation = act != 0;
+  if (!activation && now < g_nextIdleScanMs) return;
+
+  // 5) Classify the offhand through the game's own getter (0xaf736fc).
+  const void *offhand = g_getOffhand(self);
+  if (offhand == nullptr) return;
+  const autototem::SlotView offhandView = classifyStack(offhand, true);
+  if (offhandView.kind == autototem::StackKind::Totem) {
+    // Nothing to plan — skip the full inventory scan.
+    setStateAndLog(activation ? 1 : 0,
+                   activation ? "Waiting: the offhand still shows the consumed totem"
+                              : "Idle: the offhand already holds a totem");
+    return;
+  }
+
+  // 6) Inventory + selected slot.
+  const uintptr_t playerInv = load<uintptr_t>(self, kPlayerInventory);
+  if (playerInv == 0) {
+    setStateAndLog(9, "Player inventory is not available yet");
+    return;
+  }
+  const uintptr_t inventory =
+      load<uintptr_t>(reinterpret_cast<const void *>(playerInv), kPlayerInventoryContainer);
+  if (inventory == 0) {
+    setStateAndLog(10, "Inventory container is not available yet");
+    return;
+  }
+  const uintptr_t begin =
+      load<uintptr_t>(reinterpret_cast<const void *>(inventory), kInventoryItemsBegin);
+  const uintptr_t end =
+      load<uintptr_t>(reinterpret_cast<const void *>(inventory), kInventoryItemsEnd);
+  if (begin == 0 || end < begin) {
+    setStateAndLog(11, "Inventory vector is empty or invalid");
+    return;
+  }
+  const uintptr_t bytes = end - begin;
+  if (bytes > autototem::kInventorySlots * kItemStackStride || bytes % kItemStackStride != 0) {
+    setStateAndLog(11, "Inventory vector has an unexpected size");
+    return;
+  }
+
+  autototem::WorldState world{};
+  world.offhand = offhandView;
+  world.activation = activation;
+  const uint32_t selected =
+      load<uint32_t>(reinterpret_cast<const void *>(playerInv), kPlayerInventorySelected);
+  if (selected < static_cast<uint32_t>(autototem::kHotbarSlots)) {
+    world.selected = static_cast<int>(selected);
+  }
+  if (world.selected >= 0) {
+    const void *selStack = g_getSelected(reinterpret_cast<void *>(playerInv));
+    if (selStack != nullptr) {
+      world.slots[world.selected] = classifyStack(selStack, false);
+      // While the offhand is empty, a totem in the selected slot is either stale (it fired
+      // from the main hand) or real; remember that it was seen so the core can refill the
+      // main hand once the slot settles (see autototem_core.h).
+      if (activation && offhandView.kind == autototem::StackKind::Empty &&
+          world.slots[world.selected].kind == autototem::StackKind::Totem) {
+        g_selectedTotemSeen = true;
+      }
+    }
+  }
+  world.selectedWasTotem = g_selectedTotemSeen;
+  const size_t count = bytes / kItemStackStride;
+  for (size_t i = 0; i < count; ++i) {
+    world.slots[i] = classifyStack(
+        reinterpret_cast<const void *>(begin + i * kItemStackStride), false);
+  }
+  if (!activation) {
+    g_nextIdleScanMs = now + kIdleScanMs;
+  }
+
+  // 7) Plan and act.
+  const autototem::Plan plan = autototem::planRefill(world);
+  if (plan.decision == autototem::Decision::Wait) {
+    setStateAndLog(1, plan.reason);
+    return;
+  }
+  if (plan.decision == autototem::Decision::None) {
+    setStateAndLog(0, plan.reason);
+    return;
+  }
+  sendRequest(self, now, plan, begin, offhand, playerInv);
 }
 
 void actorEventHook(void *self, int eventId, int data) {
@@ -513,11 +700,52 @@ void actorEventHook(void *self, int eventId, int data) {
   if (self == nullptr || !g_enabled.load(std::memory_order_acquire)) return;
   if ((eventId & 0xff) != kActorEventTotem) return;
 
-  const uint64_t deadline = nowMs() + kPendingWindowMs;
-  g_pendingDeadlineMs.store(deadline, std::memory_order_relaxed);
-  g_lastLoggedState.store(-1, std::memory_order_relaxed);
-  g_pending.store(true, std::memory_order_release);
-  LOGI("Local totem activation (ActorEvent 0x41, data=%d) -> pending offhand refill", data);
+  g_activationUntilMs.store(nowMs() + kPendingWindowMs, std::memory_order_relaxed);
+  g_retryCount = 0;
+  g_lastLoggedState = -1;
+  g_selectedTotemSeen = false;
+  LOGI("Totem activation (ActorEvent 0x41, data=%d) -> refill window %llu ms",
+       data, static_cast<unsigned long long>(kPendingWindowMs));
+}
+
+// Records the result for our in-flight request id. Bounded reads + atomic stores only;
+// the game thread consumes the record on its next tick.
+void captureResponses(uintptr_t vec) {
+  const int32_t want = g_inFlightId.load(std::memory_order_acquire);
+  if (want == 0) return;
+  uintptr_t begin = 0;
+  uintptr_t end = 0;
+  std::memcpy(&begin, reinterpret_cast<const void *>(vec), sizeof(begin));
+  std::memcpy(&end, reinterpret_cast<const void *>(vec + 8), sizeof(end));
+  if (end <= begin) return;
+  const uintptr_t bytes = end - begin;
+  if (bytes % kResponseStride != 0) return;
+  const size_t count = bytes / kResponseStride;
+  if (count == 0 || count > kMaxResponses) return;
+  for (size_t i = 0; i < count; ++i) {
+    const uintptr_t element = begin + i * kResponseStride;
+    int32_t id = 0;
+    std::memcpy(&id, reinterpret_cast<const void *>(element + kResponseRequestIdOffset),
+                sizeof(id));
+    if (id != want) continue;
+    uint8_t result = 0;
+    std::memcpy(&result,
+                reinterpret_cast<const void *>(element + kResponseResultOffset),
+                sizeof(result));
+    g_hookRequestId.store(id, std::memory_order_relaxed);
+    g_hookResult.store(result, std::memory_order_relaxed);
+    g_hookSeq.fetch_add(1, std::memory_order_release);
+    return;
+  }
+}
+
+void responseHook(void *mgr, void *responses) {
+  if (responses != nullptr && g_initialized.load(std::memory_order_acquire)) {
+    captureResponses(reinterpret_cast<uintptr_t>(responses));
+  }
+  if (g_responseOrig != nullptr) {
+    g_responseOrig(mgr, responses);
+  }
 }
 
 static std::mutex g_initMutex;
@@ -575,14 +803,17 @@ bool installHooks() {
     return addr;
   };
 
+  const uintptr_t responseAddr = verifyHelper(
+      kResponseHandlerRva, kResponseHandlerEntry, sizeof(kResponseHandlerEntry),
+      "handleItemStackResponse");
   const uintptr_t getOffhandAddr = verifyHelper(
       kGetOffhandRva, kGetOffhandEntry, sizeof(kGetOffhandEntry), "getOffhand");
+  const uintptr_t getSelectedAddr = verifyHelper(
+      kGetSelectedRva, kGetSelectedEntry, sizeof(kGetSelectedEntry), "getSelected");
   const uintptr_t isItemAddr =
       verifyHelper(kIsItemRva, kIsItemEntry, sizeof(kIsItemEntry), "isItem");
   const uintptr_t placeFactoryAddr = verifyHelper(
       kPlaceFactoryRva, kPlaceFactoryEntry, sizeof(kPlaceFactoryEntry), "place factory");
-  const uintptr_t swapFactoryAddr = verifyHelper(
-      kSwapFactoryRva, kSwapFactoryEntry, sizeof(kSwapFactoryEntry), "swap factory");
   const uintptr_t payloadAddr =
       verifyHelper(kSlotInfoPayloadRva, kSlotInfoPayloadEntry,
                    sizeof(kSlotInfoPayloadEntry), "SlotInfo payload");
@@ -596,14 +827,14 @@ bool installHooks() {
   const uintptr_t addAddr =
       verifyHelper(kAddActionRva, kAddActionEntry, sizeof(kAddActionEntry),
                    "addRequestAction");
-  if (getOffhandAddr == 0 || isItemAddr == 0 || placeFactoryAddr == 0 ||
-      swapFactoryAddr == 0 || payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 ||
+  if (responseAddr == 0 || getOffhandAddr == 0 || getSelectedAddr == 0 || isItemAddr == 0 ||
+      placeFactoryAddr == 0 || payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 ||
       finishAddr == 0 || addAddr == 0) {
     return false;
   }
 
-  // Totem HashedString: global slot 0xeb6d1a0 -> static HashedString whose first word is the
-  // 64-bit name hash. Verify it at runtime before trusting it.
+  // Totem/shield HashedStrings: global slots 0xeb6d1a0 / 0xeb6ca68 -> static HashedStrings
+  // whose first word is the 64-bit name hash. Verify them at runtime before trusting them.
   const uintptr_t totemSlot = base + kTotemHashSlotRva;
   if (!isReadable(reinterpret_cast<const void *>(totemSlot))) {
     LOGE("Totem hash slot is not readable: 0x%" PRIxPTR, totemSlot);
@@ -612,8 +843,15 @@ bool installHooks() {
   const void *totemHashString = load<const void *>(reinterpret_cast<const void *>(base), kTotemHashSlotRva);
   if (totemHashString == nullptr || !isReadable(totemHashString) ||
       load<uint64_t>(totemHashString, 0) != kTotemHash) {
-    LOGE("Totem HashedString at 0x%" PRIxPTR " is not minecraft:totem_of_undying", 
+    LOGE("Totem HashedString at 0x%" PRIxPTR " is not minecraft:totem_of_undying",
          reinterpret_cast<uintptr_t>(totemHashString));
+    return false;
+  }
+  const void *shieldHashString = load<const void *>(base, kShieldHashSlotRva);
+  if (shieldHashString == nullptr || !isReadable(shieldHashString) ||
+      load<uint64_t>(shieldHashString, 0) != kShieldHash) {
+    LOGE("Shield HashedString at 0x%" PRIxPTR " is not minecraft:shield",
+         reinterpret_cast<uintptr_t>(shieldHashString));
     return false;
   }
 
@@ -624,15 +862,16 @@ bool installHooks() {
   }
 
   g_getOffhand = reinterpret_cast<GetOffhandFn>(getOffhandAddr);
+  g_getSelected = reinterpret_cast<GetSelectedFn>(getSelectedAddr);
   g_isItem = reinterpret_cast<IsItemFn>(isItemAddr);
   g_totemHashString = totemHashString;
+  g_shieldHashString = shieldHashString;
   g_slotInfoPayload = reinterpret_cast<SlotInfoPayloadFn>(payloadAddr);
   g_stackNetId = reinterpret_cast<StackNetIdFn>(netIdAddr);
   g_guard = reinterpret_cast<GuardFn>(guardAddr);
   g_finish = reinterpret_cast<FinishFn>(finishAddr);
   g_addAction = reinterpret_cast<AddActionFn>(addAddr);
   g_placeFactory = reinterpret_cast<PlaceFactoryFn>(placeFactoryAddr);
-  g_swapFactory = reinterpret_cast<SwapFactoryFn>(swapFactoryAddr);
 
   if (pl::memory::hook(reinterpret_cast<void *>(tickTarget),
                        reinterpret_cast<void *>(tickHook),
@@ -649,13 +888,21 @@ bool installHooks() {
          eventTarget);
     return false;
   }
+  if (pl::memory::hook(reinterpret_cast<void *>(responseAddr),
+                       reinterpret_cast<void *>(responseHook),
+                       reinterpret_cast<void **>(&g_responseOrig)) != 0 ||
+      g_responseOrig == nullptr) {
+    LOGE("Failed to install handleItemStackResponse hook at 0x%" PRIxPTR, responseAddr);
+    return false;
+  }
 
   LOGI("AutoTotem hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
-       " helpers getOffhand=0x%" PRIxPTR " isItem=0x%" PRIxPTR " place=0x%" PRIxPTR
-       " swap=0x%" PRIxPTR " guard=0x%" PRIxPTR " finish=0x%" PRIxPTR
-       " add=0x%" PRIxPTR " payload=0x%" PRIxPTR " totemHash=0x%016" PRIx64,
-       tickTarget, eventTarget, getOffhandAddr, isItemAddr, placeFactoryAddr,
-       swapFactoryAddr, guardAddr, finishAddr, addAddr, payloadAddr, kTotemHash);
+       " response@0x%" PRIxPTR " helpers getOffhand=0x%" PRIxPTR
+       " getSelected=0x%" PRIxPTR " isItem=0x%" PRIxPTR " place=0x%" PRIxPTR
+       " guard=0x%" PRIxPTR " finish=0x%" PRIxPTR " add=0x%" PRIxPTR
+       " payload=0x%" PRIxPTR " totemHash=0x%016" PRIx64,
+       tickTarget, eventTarget, responseAddr, getOffhandAddr, getSelectedAddr, isItemAddr,
+       placeFactoryAddr, guardAddr, finishAddr, addAddr, payloadAddr, kTotemHash);
   return true;
 }
 
@@ -682,14 +929,10 @@ Java_org_levimc_launcher_core_mods_inbuilt_nativemod_AutoTotemMod_nativeInit(
 JNIEXPORT void JNICALL
 Java_org_levimc_launcher_core_mods_inbuilt_nativemod_AutoTotemMod_nativeSetEnabled(
     JNIEnv *, jclass, jboolean enabled) {
-  const bool enable = enabled == JNI_TRUE && g_initialized.load(std::memory_order_acquire);
-  g_enabled.store(enable, std::memory_order_release);
-  if (!enable) {
-    g_pending.store(false, std::memory_order_release);
-    g_pendingDeadlineMs.store(0, std::memory_order_relaxed);
-    g_nextAllowedMs.store(0, std::memory_order_relaxed);
-    g_lastLoggedState.store(-1, std::memory_order_relaxed);
-  }
+  // Light and atomic only: the game thread notices the change on its next tick and
+  // resets the transient state itself (see resetTransientState in tickHook).
+  g_enabled.store(enabled == JNI_TRUE && g_initialized.load(std::memory_order_acquire),
+                  std::memory_order_release);
 }
 
 JNIEXPORT jboolean JNICALL

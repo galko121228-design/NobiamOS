@@ -159,6 +159,21 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
+      # Host-side tests for the pure *_core.h logic (g++, no NDK needed). Every
+      # tests/*_test.cpp must build and pass; runs after the APK upload so a failing
+      # test does not leave you without a build.
+      - name: Run native core tests
+        run: |
+          cd app/src/main/cpp/inbuiltmods
+          for test_src in tests/*_test.cpp; do
+            name="$(basename "$test_src" .cpp)"
+            echo "::group::$name"
+            g++ -std=c++17 -O1 -Wall -Wextra -Isrc "$test_src" -o "$RUNNER_TEMP/$name" || exit 1
+            "$RUNNER_TEMP/$name" || exit 1
+            echo "::endgroup::"
+          done
+          echo "All native core tests passed"
+
       # Runs after the APK is uploaded, so a failing test does not leave you without a build.
       - name: Run unit tests
         run: ./gradlew --no-daemon testDebugUnitTest --stacktrace
