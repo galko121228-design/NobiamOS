@@ -5,7 +5,7 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: MIRROR FIX v5 (CACHE +0xc70 + CONTAINER-CHANGED NOTIFY) WRITTEN, WAITING FOR CI + IN-GAME TEST
+## Status: MIRROR FIX v6 (IMMEDIATE QUEUE DRAIN) WRITTEN, WAITING FOR CI + IN-GAME TEST
 - [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
       0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
 - [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
@@ -66,6 +66,17 @@
       ctx=0xaf62f68(player); event=0x8e9a3c4(buf,ctx,fresh,1,0,0x77);
       [player+0x788]->vt[0x18](&buf). Fail closed (listener/vtable/dispatch/ctx
       проверяются), буфер 0x98 alignas(16), entry-валидация обеих функций (EVIDENCE §11).
+- [x] v5 в игре: рука по-прежнему обновляется только при открытии инвентаря →
+      **НАСТОЯЩИЙ КОРЕНЬ НАЙДЕН (EVIDENCE §12)**: очередь исходящих запросов mgr+0x68
+      отправляется ТОЛЬКО sendPending 0xaaf80dc, а он вызывается лишь из тика ЗА
+      экран-гейтами 0x6540c50/0xc5c (и из событийных container-close путей). При
+      закрытом экране запрос мода лежал в очереди неотправленным: ответа не было,
+      зеркала v1–v5 не выполнялись. Ваниль не страдает — она не создаёт запросов при
+      закрытом экране.
+- [x] Фикс v6: sendRequest после успешного finish сам вызывает g_drain(mgr) (0xaaf80dc;
+      при флаге mgr+8==0 очередь бы уничтожалась, но этот флаг уже проверен выше).
+      Плюс диагностика: таймстампы t= на срабатывание/запрос/drain/ответ; heartbeat
+      1 Гц в тике с состоянием экран-гейтов (0xc40b27c/0xc3d2e94 от player+8).
 - [ ] CI зелёный? (сборка — только через GitHub Actions, локально нет NDK/g++)
 - [ ] Тест фиксов в игре (чек-лист EVIDENCE §10: тотем сразу в левой руке без открытия
       инвентаря; пустой слот-источник; предмет кладётся/выбрасывается; повторные
@@ -94,18 +105,26 @@
   0x65411d0) + событие «container changed» (ctor 0x8e9a3c4, containerId 0x77) через
   слушателя [player+0x788]->vt[0x18] — точная репликация notify тика 0x65411fc, без
   него рендер руки не обновляется (доказано v3).
-- Логи: хуки → срабатывание → запрос (cid, slot, netId, requestId) → статус ответа
-  (OK/ERROR/timeout, retry N/2, giving up) → «Mirrored ... into the offhand/hotbar slot» →
-  «Cleared the ghost totem ...» → «Refreshed the offhand hand cache ...» →
-  «Fired the offhand container-changed notification».
+- Отправка: finish пушит запрос в очередь mgr+0x68; игра дренит её ТОЛЬКО за
+  экран-гейтами тика (0x65416bc за гейтами 0x6540c50/0xc5c) и в событийных путях
+  (vtable-слот 224 = container-close) → v6: sendRequest сразу после finish сам вызывает
+  g_drain(mgr) = 0xaaf80dc (флаг mgr+8 проверен выше; двойной drain безопасен).
+- Логи: хуки → срабатывание (t=) → запрос (t=, cid, slot, netId, requestId) →
+  «drained to the server» (t=) → статус ответа (t=, OK/ERROR/timeout, retry N/2,
+  giving up) → «Mirrored ... into the offhand/hotbar slot» → «Cleared the ghost totem
+  ...» → «Refreshed the offhand hand cache ...» → «Fired the offhand container-changed
+  notification»; heartbeat 1 Гц «tick alive: screenGates=%d%d».
 
 ## Next
 1. push ветки `autototem-rebuild`, дождаться Android CI (native core tests + APK).
-2. Пользователь проверяет оба фикса (EVIDENCE §10): тотем сразу в левой руке без открытия
-   инвентаря; слот-источник после авто-постановки пуст, предмет кладётся/выбрасывается,
-   повторные срабатывания работают.
-3. Если тотем всё ещё не появляется без инвентаря — логи `LeviAutoTotem` (особенно
-   «Mirrored the totem ...» / «Offhand mirror skipped ...» / «Source slot %d no longer
-   mirrors a totem»).
-4. Затем ветка `autoclicker` (CPS 1..20 с разгоном, атака тем же путём, что и кнопка —
+2. Пользователь проверяет v6 (EVIDENCE §10): тотем сразу в левой руке без открытия
+   инвентаря; слот-источник после авто-постановки пуст; повторные срабатывания работают.
+3. Если не сработает — по логам видно, на каком шаге обрыв (heartbeat → срабатывание →
+   Request → drained → Response). Если drained есть, а ответа OK нет — сервер отклоняет
+   при закрытом экране → план пользователя: state machine с открытием инвентаря самим
+   (InteractPacket OpenInventory → ContainerOpen → перенос → ContainerClose; таймауты 1 с;
+   чужие экраны не трогаем; потом скрытие экрана в обработчике ContainerOpen).
+4. Если ответ OK есть, но рука пуста — разбирать слушателя [player+0x788] vt+0x18
+   (что он обновляет; возможно, нужно ещё что-то помимо события 0x77).
+5. Затем ветка `autoclicker` (CPS 1..20 с разгоном, атака тем же путём, что и кнопка —
    образец attackhook.cpp slot 112 swing).

@@ -124,6 +124,11 @@ constexpr uintptr_t kEventCtxGetterRva = 0xaf62f68; // player -> event ctx (hash
                                                     // [player+0x10]; used by the tick notify)
 constexpr uintptr_t kEventCtorRva = 0x8e9a3c4;      // container-changed event ctor:
                                                     // (event, ctx, ItemStack const&, 1, 0, containerId)
+constexpr uintptr_t kDrainRva = 0xaaf80dc;          // mgr::sendPending: sends the mgr+0x68
+                                                    // outgoing queue (DROPS it when mgr+8 == 0)
+constexpr uintptr_t kScreenGate1Rva = 0xc40b27c;    // LocalPlayer::tick screen gate #1
+                                                    // (player+8 -> bool, component hash 0x48f5d1e7)
+constexpr uintptr_t kScreenGate2Rva = 0xc3d2e94;    // screen gate #2 (hash 0x9557c713)
 constexpr uintptr_t kEmptyItemRva = 0xecb0518;   // ItemStack::EMPTY_ITEM (runtime-constructed)
 constexpr uintptr_t kItemStackVtableRva = 0xe982d28; // vtable stored by the ItemStack copy ctor
 
@@ -266,6 +271,27 @@ constexpr uint8_t kEventCtorEntry[] = {
     0xf6, 0x57, 0x08, 0xa9, 0xf4, 0x4f, 0x09, 0xa9,
 };
 
+// sendPending 0xaaf80dc: sub sp,sp,#0x90; stp x29,x30,[sp,#0x50]; add x29,sp,#0x50;
+// str x23,[sp,#0x60]; stp x22,x21,[sp,#0x70]
+constexpr uint8_t kDrainEntry[] = {
+    0xff, 0x43, 0x02, 0xd1, 0xfd, 0x7b, 0x05, 0xa9,
+    0xfd, 0x43, 0x01, 0x91, 0xf7, 0x33, 0x00, 0xf9,
+};
+
+// LocalPlayer::tick screen gates: leaf hash-lookups in the player's component registry,
+// called with player+8 (0x6540c4c: add x20,x19,#8). The tick skips its whole gated
+// update block (hand caches + the sendPending drain at 0x65416bc) when either returns
+// false - which is what happens while no screen is open.
+//   ldr x9,[x0,#8]; mov w10,#<hashLo>; movk w10,#<hashHi>,lsl#16; ldp x11,x8,[x9,#0x38]
+constexpr uint8_t kScreenGate1Entry[] = {
+    0x09, 0x04, 0x40, 0xf9, 0xea, 0x3c, 0x9a, 0x52,
+    0xaa, 0x1e, 0xa9, 0x72, 0x2b, 0xa1, 0x43, 0xa9,
+};
+constexpr uint8_t kScreenGate2Entry[] = {
+    0x09, 0x04, 0x40, 0xf9, 0x6a, 0xe2, 0x98, 0x52,
+    0xea, 0xaa, 0xb2, 0x72, 0x2b, 0xa1, 0x43, 0xa9,
+};
+
 // 1.21.80 layouts.
 constexpr size_t kPlayerItemStackNetManager = 0x9e8; // ItemStackNetManagerClient*
 constexpr size_t kPlayerInventory = 0x580;           // PlayerInventory*
@@ -293,6 +319,9 @@ constexpr size_t kPlayerEventListener = 0x788;        // event listener object
 constexpr size_t kEventListenerDispatchSlot = 0x18;   // its vtable slot for event dispatch
 constexpr size_t kEventBufferSize = 0x98;             // ctor writes up to +0x93, no dtor needed
 constexpr int32_t kOffhandEventContainerId = 0x77;   // "offhand" container id in the event
+// LocalPlayer::tick runs its screen gates on player+8 (the gates resolve components in
+// the registry at [player+8]+8 = player+0x10).
+constexpr size_t kPlayerGateContext = 0x8;
 
 // ItemStackNetManagerClient fields (verified via its ctor 0xaaf47a8 -> 0xaaf3514 and the
 // request pipeline): +0x08 u8 send flag, +0x60 current request, +0x68 outgoing queue.
@@ -372,6 +401,8 @@ using EventCtxGetterFn = void *(*)(void *player);
 using EventCtorFn = void (*)(void *eventOut, void *ctx, const void *stack, int32_t, int32_t,
                              int32_t);
 using EventDispatchFn = void (*)(void *listener, void *event);
+using DrainFn = void (*)(void *mgr);
+using ScreenGateFn = int (*)(void *playerGateContext);
 
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_initialized{false};
@@ -394,6 +425,9 @@ SetOffhandFn g_setOffhand = nullptr;
 StackAssignFn g_stackAssign = nullptr;
 EventCtxGetterFn g_eventCtxGetter = nullptr;
 EventCtorFn g_eventCtor = nullptr;
+DrainFn g_drain = nullptr;
+ScreenGateFn g_screenGate1 = nullptr;
+ScreenGateFn g_screenGate2 = nullptr;
 const void *g_emptyItem = nullptr;     // ItemStack::EMPTY_ITEM, constructed by static init
 uintptr_t g_itemStackVtable = 0;      // the vtable pointer of a constructed ItemStack
 const void *g_totemHashString = nullptr;
@@ -410,6 +444,7 @@ int g_retryCount = 0;                     // retries already performed for the c
 uint64_t g_lastFailMs = 0;
 uint64_t g_nextAllowedMs = 0;
 uint64_t g_nextIdleScanMs = 0;
+uint64_t g_lastHeartbeatMs = 0;              // 1 Hz diagnostic heartbeat stamp
 int g_lastLoggedState = -1;
 bool g_selectedTotemSeen = false;         // selected slot held a totem during this window
 
@@ -666,13 +701,26 @@ void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
   g_mirror.srcSlot = plan.srcIndex;
   g_mirror.dstContainer = plan.dstContainer;
   g_mirror.dstSlot = plan.dstSlot;
-  LOGI("Request #%d Place: src cid=%u slot=%u netId[var=%d val=0x%016" PRIx64
+  LOGI("t=%llu Request #%d Place: src cid=%u slot=%u netId[var=%d val=0x%016" PRIx64
        "] -> dst cid=%u slot=%u (srcIdx=%d srcCount=%u dstHotbar=%d)",
-       requestId, static_cast<unsigned>(src.containerId), static_cast<unsigned>(src.slot),
-       load<int32_t>(&src, 0x20), load<uint64_t>(&src, 0x10),
-       static_cast<unsigned>(dst.containerId), static_cast<unsigned>(dst.slot),
-       plan.srcIndex, static_cast<unsigned>(load<uint8_t>(srcStack, kItemStackCount)),
-       plan.dstHotbar);
+       (unsigned long long)now, requestId, static_cast<unsigned>(src.containerId),
+       static_cast<unsigned>(src.slot), load<int32_t>(&src, 0x20),
+       load<uint64_t>(&src, 0x10), static_cast<unsigned>(dst.containerId),
+       static_cast<unsigned>(dst.slot), plan.srcIndex,
+       static_cast<unsigned>(load<uint8_t>(srcStack, kItemStackCount)), plan.dstHotbar);
+
+  // The game only drains the outgoing queue (mgr+0x68) from screen-gated paths:
+  // LocalPlayer::tick calls sendPending at 0x65416bc BEHIND the screen gates at
+  // 0x6540c50/0xc5c (and a container-close event drains too). With no screen open the
+  // queued request would sit unsent forever - exactly the "totem only appears after I
+  // open the inventory" symptom. Vanilla never queues requests with a closed screen, so
+  // only this mod hits the case: drain immediately. sendPending drops the queue when
+  // mgr+8 == 0, but that flag was validated at the top of this function.
+  if (g_drain != nullptr) {
+    g_drain(reinterpret_cast<void *>(mgr));
+    LOGI("t=%llu request #%d drained to the server (the gated tick drain did not run)",
+         (unsigned long long)now, requestId);
+  }
 }
 
 // Game-thread only, after an OK ItemStackResponse for our Place: the server moved the totem,
@@ -844,7 +892,21 @@ void tickHook(void *self) {
   if (!g_initialized.load(std::memory_order_acquire)) return;
   const uint64_t now = nowMs();
 
-  // 1) Consume the latest response recorded by the response hook.
+  // 1) 1 Hz diagnostic heartbeat: proves the tick hook runs while no screen is open and
+  // shows the state of the tick's own screen gates (0xc40b27c/0xc3d2e94 on player+8;
+  // both must return 1 for the gated block with the hand caches and the sendPending
+  // drain to run - with no screen open they are 0).
+  if (now - g_lastHeartbeatMs >= 1000) {
+    g_lastHeartbeatMs = now;
+    if (g_screenGate1 != nullptr && g_screenGate2 != nullptr) {
+      const int gate1 = g_screenGate1(reinterpret_cast<uint8_t *>(self) + kPlayerGateContext);
+      const int gate2 = g_screenGate2(reinterpret_cast<uint8_t *>(self) + kPlayerGateContext);
+      LOGI("t=%llu tick alive: screenGates=%d%d (both 1 = the gated tick block runs)",
+           (unsigned long long)now, gate1, gate2);
+    }
+  }
+
+  // 2) Consume the latest response recorded by the response hook.
   const uint32_t seq = g_hookSeq.load(std::memory_order_acquire);
   if (seq != g_seenSeq.load(std::memory_order_relaxed)) {
     g_seenSeq.store(seq, std::memory_order_relaxed);
@@ -852,18 +914,19 @@ void tickHook(void *self) {
       const int32_t result = g_hookResult.load(std::memory_order_relaxed);
       const int32_t id = g_hookRequestId.load(std::memory_order_relaxed);
       if (result == 0) {
-        LOGI("Response for request #%d: OK", id);
+        LOGI("t=%llu Response for request #%d: OK", (unsigned long long)now, id);
         applyMirror(self);
         succeed(now);
       } else {
-        LOGE("Response for request #%d: ERROR result=%d", id, result);
+        LOGE("t=%llu Response for request #%d: ERROR result=%d", (unsigned long long)now,
+             id, result);
         failAttempt(now, "the server rejected the request");
       }
       return;
     }
   }
 
-  // 2) The pending window is NOT cleared after "Sent": wait for the response or time out.
+  // 3) The pending window is NOT cleared after "Sent": wait for the response or time out.
   if (g_inFlightId.load(std::memory_order_relaxed) != 0) {
     if (now > g_inFlightDeadlineMs) {
       failAttempt(now, "no ItemStackResponse before the timeout");
@@ -873,14 +936,14 @@ void tickHook(void *self) {
     return;
   }
 
-  // 3) A quiet period restores the retry budget.
+  // 4) A quiet period restores the retry budget.
   if (g_retryCount > 0 && now - g_lastFailMs > kRetryResetMs) g_retryCount = 0;
   if (now < g_nextAllowedMs) {
     setStateAndLog(8, "Cooldown between requests");
     return;
   }
 
-  // 4) Activation window.
+  // 5) Activation window.
   uint64_t act = g_activationUntilMs.load(std::memory_order_relaxed);
   if (act != 0 && now > act) {
     g_activationUntilMs.store(0, std::memory_order_relaxed);
@@ -891,7 +954,7 @@ void tickHook(void *self) {
   const bool activation = act != 0;
   if (!activation && now < g_nextIdleScanMs) return;
 
-  // 5) Classify the offhand through the game's own getter (0xaf736fc).
+  // 6) Classify the offhand through the game's own getter (0xaf736fc).
   const void *offhand = g_getOffhand(self);
   if (offhand == nullptr) return;
   const autototem::SlotView offhandView = classifyStack(offhand, true);
@@ -903,7 +966,7 @@ void tickHook(void *self) {
     return;
   }
 
-  // 6) Inventory + selected slot.
+  // 7) Inventory + selected slot.
   const uintptr_t playerInv = load<uintptr_t>(self, kPlayerInventory);
   if (playerInv == 0) {
     setStateAndLog(9, "Player inventory is not available yet");
@@ -960,7 +1023,7 @@ void tickHook(void *self) {
     g_nextIdleScanMs = now + kIdleScanMs;
   }
 
-  // 7) Plan and act.
+  // 8) Plan and act.
   const autototem::Plan plan = autototem::planRefill(world);
   if (plan.decision == autototem::Decision::Wait) {
     setStateAndLog(1, plan.reason);
@@ -984,8 +1047,9 @@ void actorEventHook(void *self, int eventId, int data) {
   g_retryCount = 0;
   g_lastLoggedState = -1;
   g_selectedTotemSeen = false;
-  LOGI("Totem activation (ActorEvent 0x41, data=%d) -> refill window %llu ms",
-       data, static_cast<unsigned long long>(kPendingWindowMs));
+  LOGI("t=%llu Totem activation (ActorEvent 0x41, data=%d) -> refill window %llu ms",
+       (unsigned long long)nowMs(), data,
+       static_cast<unsigned long long>(kPendingWindowMs));
 }
 
 // Records the result for our in-flight request id. Bounded reads + atomic stores only;
@@ -1118,10 +1182,17 @@ bool installHooks() {
       "event ctx getter");
   const uintptr_t eventCtorAddr = verifyHelper(
       kEventCtorRva, kEventCtorEntry, sizeof(kEventCtorEntry), "event ctor");
+  const uintptr_t drainAddr =
+      verifyHelper(kDrainRva, kDrainEntry, sizeof(kDrainEntry), "sendPending drain");
+  const uintptr_t gate1Addr = verifyHelper(
+      kScreenGate1Rva, kScreenGate1Entry, sizeof(kScreenGate1Entry), "screen gate 1");
+  const uintptr_t gate2Addr = verifyHelper(
+      kScreenGate2Rva, kScreenGate2Entry, sizeof(kScreenGate2Entry), "screen gate 2");
   if (responseAddr == 0 || getOffhandAddr == 0 || getSelectedAddr == 0 || isItemAddr == 0 ||
       placeFactoryAddr == 0 || payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 ||
       finishAddr == 0 || addAddr == 0 || setItemAddr == 0 || setOffhandAddr == 0 ||
-      stackAssignAddr == 0 || eventCtxGetterAddr == 0 || eventCtorAddr == 0) {
+      stackAssignAddr == 0 || eventCtxGetterAddr == 0 || eventCtorAddr == 0 ||
+      drainAddr == 0 || gate1Addr == 0 || gate2Addr == 0) {
     return false;
   }
   // ItemStack::EMPTY_ITEM lives in a zero-filled data page and is constructed by static
@@ -1179,6 +1250,9 @@ bool installHooks() {
   g_stackAssign = reinterpret_cast<StackAssignFn>(stackAssignAddr);
   g_eventCtxGetter = reinterpret_cast<EventCtxGetterFn>(eventCtxGetterAddr);
   g_eventCtor = reinterpret_cast<EventCtorFn>(eventCtorAddr);
+  g_drain = reinterpret_cast<DrainFn>(drainAddr);
+  g_screenGate1 = reinterpret_cast<ScreenGateFn>(gate1Addr);
+  g_screenGate2 = reinterpret_cast<ScreenGateFn>(gate2Addr);
   g_emptyItem = reinterpret_cast<const void *>(emptyItemAddr);
   g_itemStackVtable = base + kItemStackVtableRva;
 
