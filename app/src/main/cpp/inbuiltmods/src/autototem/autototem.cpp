@@ -39,16 +39,26 @@
 //   of every response element (stride 0x30); on an error or a kResponseTimeoutMs timeout the
 //   request is repeated at most kMaxRetries times.
 //
-// Ghost-slot fix: the slot infos of an ItemStackResponse are only applied to container
-//   models registered in the request context (mgr+0x38) - while no inventory screen is open
-//   there are none, so after an accepted Place the client-side Inventory mirror kept the
-//   moved totem in the source slot (a visible ghost that cannot be dropped or moved). After
-//   an OK response the mirror of the source slot is therefore cleared through the game's own
-//   Inventory::setItem(slot, ItemStack::EMPTY_ITEM): thunk 0xac7c368 (vtable+0x68) tail-calls
-//   vtable+0x70 (impl 0xac7c378), which validates the slot against getContainerSize(),
-//   notifies the content listener (+0x158) and writes the slot vector (+0x140, stride 0x98)
-//   in 0xaaeeb20. The clear is skipped unless the player/inventory objects are still the
-//   ones captured at send time and the slot still mirrors a totem.
+// Mirror fix: the slot infos of an ItemStackResponse are only applied to container models
+//   registered in the request context (mgr+0x38) - while no inventory screen is open there
+//   are none, so after an accepted Place the client-side mirror reflected neither side of
+//   the move: the destination stayed empty ("the totem is only placed after opening the
+//   inventory") and the source kept a ghost totem. Both sides are now mirrored through the
+//   game's own setters, guarded so that an already applied (screen open) or changed slot is
+//   never overwritten:
+//   * destination offhand (cid 34, slot 1): Player::setOffhandSlot 0xac9c694. Its
+//     server-auth branch (manager flag +8 == 1) jumps to 0xac9c754 -> 0xaf736f4
+//     (mov w2,#1; b 0xaf732e0) which ends in PlayerInventory vt+0x68(slot=1, stack) - a
+//     local write only, no request is built (that is the flag == 0 branch). The game's own
+//     server-apply handler 0x9504720 calls the same function.
+//   * destination hotbar slot (cid 28, slot = selected 0..8): Inventory::setItem 0xac7c368.
+//   * source slot: cleared through Inventory::setItem(slot, ItemStack::EMPTY_ITEM): thunk
+//     0xac7c368 (vtable+0x68) tail-calls vtable+0x70 (impl 0xac7c378), which validates the
+//     slot against getContainerSize(), notifies the content listener (+0x158) and writes the
+//     slot vector (+0x140, stride 0x98) in 0xaaeeb20.
+//   The destination is only filled while it still reads Empty and the source is only cleared
+//   while it still mirrors a totem; the player/inventory objects must be the ones captured
+//   at send time.
 //
 // Safety:
 //   * hooks are installed at most once and only after every vtable slot, entry prefix and
@@ -101,6 +111,7 @@ constexpr uintptr_t kAddActionRva = 0xab04094;    // addRequestAction wrapper
 constexpr uintptr_t kSlotInfoPayloadRva = 0xaaf23c8; // copy net-id payload from stack+0x80
 constexpr uintptr_t kStackNetIdRva = 0xb9fa624;   // add x0, x0, #0x80 ; ret
 constexpr uintptr_t kSetItemThunkRva = 0xac7c368; // Inventory vtable+0x68: setItem(slot, stack)
+constexpr uintptr_t kSetOffhandRva = 0xac9c694;   // Player::setOffhandSlot(player, ItemStack const&)
 constexpr uintptr_t kEmptyItemRva = 0xecb0518;   // ItemStack::EMPTY_ITEM (runtime-constructed)
 constexpr uintptr_t kItemStackVtableRva = 0xe982d28; // vtable stored by the ItemStack copy ctor
 
@@ -211,6 +222,16 @@ constexpr uint8_t kSetItemEntry[] = {
     0x04, 0x39, 0x40, 0xf9, 0x80, 0x00, 0x1f, 0xd6,
 };
 
+// Player::setOffhandSlot 0xac9c694: stp x29,x30,[sp,#-0x50]!; stp x28,x25,[sp,#0x10]; mov x29,sp;
+// stp x24,x23,[sp,#0x20]; stp x22,x21,[sp,#0x30]; stp x20,x19,[sp,#0x40]; sub sp,sp,#0x1f0;
+// mrs x25,tpidr_el0
+constexpr uint8_t kSetOffhandEntry[] = {
+    0xfd, 0x7b, 0xbb, 0xa9, 0xfc, 0x67, 0x01, 0xa9,
+    0xfd, 0x03, 0x00, 0x91, 0xf8, 0x5f, 0x02, 0xa9,
+    0xf6, 0x57, 0x03, 0xa9, 0xf4, 0x4f, 0x04, 0xa9,
+    0xff, 0xc3, 0x07, 0xd1, 0x59, 0xd0, 0x3b, 0xd5,
+};
+
 // 1.21.80 layouts.
 constexpr size_t kPlayerItemStackNetManager = 0x9e8; // ItemStackNetManagerClient*
 constexpr size_t kPlayerInventory = 0x580;           // PlayerInventory*
@@ -295,6 +316,7 @@ using PlaceFactoryFn = ActionSlot (*)(const int32_t *, const SlotInfo *, const S
 using SlotInfoPayloadFn = void (*)(void *, void *);
 using StackNetIdFn = void *(*)(void *);
 using SetItemFn = void (*)(void *, int32_t, const void *);
+using SetOffhandFn = void (*)(void *, const void *);
 
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_initialized{false};
@@ -313,6 +335,7 @@ PlaceFactoryFn g_placeFactory = nullptr;
 SlotInfoPayloadFn g_slotInfoPayload = nullptr;
 StackNetIdFn g_stackNetId = nullptr;
 SetItemFn g_setItem = nullptr;
+SetOffhandFn g_setOffhand = nullptr;
 const void *g_emptyItem = nullptr;     // ItemStack::EMPTY_ITEM, constructed by static init
 uintptr_t g_itemStackVtable = 0;      // the vtable pointer of a constructed ItemStack
 const void *g_totemHashString = nullptr;
@@ -332,14 +355,16 @@ uint64_t g_nextIdleScanMs = 0;
 int g_lastLoggedState = -1;
 bool g_selectedTotemSeen = false;         // selected slot held a totem during this window
 
-// The source slot of the last sent Place request, for the client-side ghost-slot fix
-// (see applyMirrorClear). Game-thread only, like the rest of the transient state.
-struct MirrorClear {
+// The source and destination of the last sent Place request, for the client-side mirror fix
+// (see applyMirror). Game-thread only, like the rest of the transient state.
+struct MirrorApply {
   uintptr_t playerInv;
   uintptr_t inventory;
-  int32_t slot;
+  int32_t srcSlot;        // raw Inventory index the totem is moved out of
+  uint8_t dstContainer;   // autototem::kContainerOffhand or kContainerHotbar
+  int32_t dstSlot;        // hotbar: selected index (raw Inventory index 0..8)
 };
-MirrorClear g_mirror{};
+MirrorApply g_mirror{};
 
 std::atomic<uint32_t> g_hookSeq{0};       // bumped by the response hook
 std::atomic<uint32_t> g_seenSeq{0};       // consumed by the tick hook
@@ -448,7 +473,7 @@ void failAttempt(uint64_t now, const char *why) {
   g_inFlightId.store(0, std::memory_order_release);
   if (g_retryCount > kMaxRetries) {
     g_activationUntilMs.store(0, std::memory_order_relaxed);
-    g_mirror = MirrorClear{};
+    g_mirror = MirrorApply{};
     LOGE("Giving up after %d retries: %s", g_retryCount, why);
     return;
   }
@@ -481,7 +506,7 @@ void resetTransientState() {
   g_nextIdleScanMs = 0;
   g_lastLoggedState = -1;
   g_selectedTotemSeen = false;
-  g_mirror = MirrorClear{};
+  g_mirror = MirrorApply{};
 }
 
 void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
@@ -575,12 +600,14 @@ void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
   g_inFlightDeadlineMs = now + kResponseTimeoutMs;
   g_nextAllowedMs = now + kCooldownMs;
   g_lastLoggedState = 4;
-  // Remember the source slot: once the server accepts the request, the client-side mirror
-  // of that slot has to be cleared (see applyMirrorClear).
+  // Remember both ends of the move: once the server accepts the request, the client-side
+  // mirror has to reflect them itself (see applyMirror).
   g_mirror.playerInv = playerInv;
   g_mirror.inventory =
       load<uintptr_t>(reinterpret_cast<const void *>(playerInv), kPlayerInventoryContainer);
-  g_mirror.slot = plan.srcIndex;
+  g_mirror.srcSlot = plan.srcIndex;
+  g_mirror.dstContainer = plan.dstContainer;
+  g_mirror.dstSlot = plan.dstSlot;
   LOGI("Request #%d Place: src cid=%u slot=%u netId[var=%d val=0x%016" PRIx64
        "] -> dst cid=%u slot=%u (srcIdx=%d srcCount=%u dstHotbar=%d)",
        requestId, static_cast<unsigned>(src.containerId), static_cast<unsigned>(src.slot),
@@ -590,15 +617,17 @@ void sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
        plan.dstHotbar);
 }
 
-// Game-thread only, after an OK ItemStackResponse for our Place: the server moved the totem
-// out of the source slot, but without an open inventory screen no container model ever applies
-// the response slot infos, so the client-side Inventory mirror keeps a ghost totem there.
-// Clear it through the game's own Inventory::setItem(slot, EMPTY_ITEM). Fail closed: every
-// pointer is re-validated and the slot is only cleared while it still mirrors the moved totem.
-void applyMirrorClear(void *self) {
-  const MirrorClear mirror = g_mirror;
-  g_mirror = MirrorClear{};
-  if (mirror.playerInv == 0 || mirror.inventory == 0 || mirror.slot < 0) return;
+// Game-thread only, after an OK ItemStackResponse for our Place: the server moved the totem,
+// but without an open inventory screen no container model ever applies the response slot
+// infos, so the client-side mirror learns neither about the destination (the totem is only
+// seen after the inventory is opened) nor about the emptied source slot (a ghost totem).
+// Mirror both ends through the game's own setters. Fail closed: every pointer is
+// re-validated, the destination is only filled while it is still Empty (exactly what the
+// Place action required) and the source is only cleared while it still mirrors the totem.
+void applyMirror(void *self) {
+  const MirrorApply mirror = g_mirror;
+  g_mirror = MirrorApply{};
+  if (mirror.playerInv == 0 || mirror.inventory == 0 || mirror.srcSlot < 0) return;
   if (mirror.playerInv != load<uintptr_t>(self, kPlayerInventory) ||
       mirror.inventory !=
           load<uintptr_t>(reinterpret_cast<const void *>(mirror.playerInv),
@@ -610,7 +639,7 @@ void applyMirrorClear(void *self) {
   if (empty == nullptr || g_setItem == nullptr ||
       load<uintptr_t>(empty, 0) != g_itemStackVtable ||
       load<uint8_t>(empty, kItemStackCount) != 0) {
-    LOGE("EMPTY_ITEM is not a constructed empty ItemStack; skipping the ghost-slot clear");
+    LOGE("EMPTY_ITEM is not a constructed empty ItemStack; skipping the mirror fix");
     return;
   }
   const uintptr_t begin = load<uintptr_t>(reinterpret_cast<const void *>(mirror.inventory),
@@ -619,16 +648,60 @@ void applyMirrorClear(void *self) {
                                         kInventoryItemsEnd);
   if (begin == 0 || end <= begin || (end - begin) % kItemStackStride != 0) return;
   const size_t count = (end - begin) / kItemStackStride;
-  if (static_cast<size_t>(mirror.slot) >= count) return;
-  const void *current = reinterpret_cast<const void *>(
-      begin + static_cast<size_t>(mirror.slot) * kItemStackStride);
-  if (classifyStack(current, false).kind != autototem::StackKind::Totem) {
-    // The slot no longer mirrors the moved totem (already synced or replaced): leave it.
-    LOGI("Source slot %d no longer mirrors a totem; nothing to clear", mirror.slot);
+  if (static_cast<size_t>(mirror.srcSlot) >= count) return;
+  const void *src = reinterpret_cast<const void *>(
+      begin + static_cast<size_t>(mirror.srcSlot) * kItemStackStride);
+  if (classifyStack(src, false).kind != autototem::StackKind::Totem) {
+    // The source slot no longer mirrors the moved totem (already synced or replaced): leave.
+    LOGI("Source slot %d no longer mirrors a totem; nothing to mirror", mirror.srcSlot);
     return;
   }
-  g_setItem(reinterpret_cast<void *>(mirror.inventory), mirror.slot, empty);
-  LOGI("Cleared the ghost totem from the client-side source slot %d", mirror.slot);
+
+  // 1) Destination first (the source stack is still the totem that is copied over).
+  if (mirror.dstContainer == autototem::kContainerOffhand) {
+    const void *offhand = g_getOffhand(self);
+    if (offhand == nullptr || mirror.dstSlot != autototem::kOffhandSlot) return;
+    const autototem::StackKind kind = classifyStack(offhand, false).kind;
+    if (kind == autototem::StackKind::Empty) {
+      const uintptr_t mgr = load<uintptr_t>(self, kPlayerItemStackNetManager);
+      // Player::setOffhandSlot 0xac9c694 writes the offhand locally only through its
+      // server-auth branch (manager flag +8 != 0, 0xac9c754 -> 0xaf736f4 -> 0xaf732e0,
+      // finally PlayerInventory vt+0x68(slot 1, stack)). With the flag off it would build
+      // a new request instead - never take that path.
+      if (g_setOffhand != nullptr && mgr != 0 &&
+          load<uint8_t>(reinterpret_cast<const void *>(mgr), kMgrSendFlag) != 0) {
+        g_setOffhand(self, src);
+        LOGI("Mirrored the totem from slot %d into the offhand slot", mirror.srcSlot);
+      } else {
+        LOGE("Offhand mirror skipped: the manager flag is off or the setter is missing");
+        return;  // the source is not cleared if the destination could not be filled
+      }
+    } else if (kind != autototem::StackKind::Totem) {
+      return;  // the offhand changed meanwhile: leave both slots alone
+    }
+    // kind == Totem: the destination is already applied (screen was open) - just clear src.
+  } else if (mirror.dstContainer == autototem::kContainerHotbar) {
+    if (mirror.dstSlot < 0 || mirror.dstSlot == mirror.srcSlot ||
+        static_cast<size_t>(mirror.dstSlot) >= count) {
+      return;
+    }
+    const void *dst = reinterpret_cast<const void *>(
+        begin + static_cast<size_t>(mirror.dstSlot) * kItemStackStride);
+    const autototem::StackKind kind = classifyStack(dst, false).kind;
+    if (kind == autototem::StackKind::Empty) {
+      g_setItem(reinterpret_cast<void *>(mirror.inventory), mirror.dstSlot, src);
+      LOGI("Mirrored the totem from slot %d into hotbar slot %d", mirror.srcSlot,
+           mirror.dstSlot);
+    } else if (kind != autototem::StackKind::Totem) {
+      return;  // the selected slot changed meanwhile: leave both slots alone
+    }
+  } else {
+    return;
+  }
+
+  // 2) Source: clear the ghost totem (the server already moved it out of this slot).
+  g_setItem(reinterpret_cast<void *>(mirror.inventory), mirror.srcSlot, empty);
+  LOGI("Cleared the ghost totem from the client-side source slot %d", mirror.srcSlot);
 }
 
 void tickHook(void *self) {
@@ -657,7 +730,7 @@ void tickHook(void *self) {
       const int32_t id = g_hookRequestId.load(std::memory_order_relaxed);
       if (result == 0) {
         LOGI("Response for request #%d: OK", id);
-        applyMirrorClear(self);
+        applyMirror(self);
         succeed(now);
       } else {
         LOGE("Response for request #%d: ERROR result=%d", id, result);
@@ -913,13 +986,15 @@ bool installHooks() {
                    "addRequestAction");
   const uintptr_t setItemAddr = verifyHelper(
       kSetItemThunkRva, kSetItemEntry, sizeof(kSetItemEntry), "Inventory setItem");
+  const uintptr_t setOffhandAddr = verifyHelper(
+      kSetOffhandRva, kSetOffhandEntry, sizeof(kSetOffhandEntry), "Player offhand setter");
   if (responseAddr == 0 || getOffhandAddr == 0 || getSelectedAddr == 0 || isItemAddr == 0 ||
       placeFactoryAddr == 0 || payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 ||
-      finishAddr == 0 || addAddr == 0 || setItemAddr == 0) {
+      finishAddr == 0 || addAddr == 0 || setItemAddr == 0 || setOffhandAddr == 0) {
     return false;
   }
   // ItemStack::EMPTY_ITEM lives in a zero-filled data page and is constructed by static
-  // initialization; only its address is recorded here (applyMirrorClear re-validates its
+  // initialization; only its address is recorded here (applyMirror re-validates its
   // contents before every use).
   const uintptr_t emptyItemAddr = base + kEmptyItemRva;
   if (!isReadable(reinterpret_cast<const void *>(emptyItemAddr))) {
@@ -969,6 +1044,7 @@ bool installHooks() {
   g_addAction = reinterpret_cast<AddActionFn>(addAddr);
   g_placeFactory = reinterpret_cast<PlaceFactoryFn>(placeFactoryAddr);
   g_setItem = reinterpret_cast<SetItemFn>(setItemAddr);
+  g_setOffhand = reinterpret_cast<SetOffhandFn>(setOffhandAddr);
   g_emptyItem = reinterpret_cast<const void *>(emptyItemAddr);
   g_itemStackVtable = base + kItemStackVtableRva;
 
@@ -999,9 +1075,11 @@ bool installHooks() {
        " response@0x%" PRIxPTR " helpers getOffhand=0x%" PRIxPTR
        " getSelected=0x%" PRIxPTR " isItem=0x%" PRIxPTR " place=0x%" PRIxPTR
        " guard=0x%" PRIxPTR " finish=0x%" PRIxPTR " add=0x%" PRIxPTR
-       " setItem=0x%" PRIxPTR " payload=0x%" PRIxPTR " totemHash=0x%016" PRIx64,
+       " setItem=0x%" PRIxPTR " setOffhand=0x%" PRIxPTR
+       " payload=0x%" PRIxPTR " totemHash=0x%016" PRIx64,
        tickTarget, eventTarget, responseAddr, getOffhandAddr, getSelectedAddr, isItemAddr,
-       placeFactoryAddr, guardAddr, finishAddr, addAddr, setItemAddr, payloadAddr, kTotemHash);
+       placeFactoryAddr, guardAddr, finishAddr, addAddr, setItemAddr, setOffhandAddr,
+       payloadAddr, kTotemHash);
   return true;
 }
 

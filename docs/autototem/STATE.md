@@ -5,7 +5,7 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: GHOST-SLOT FIX WRITTEN, WAITING FOR CI + IN-GAME TEST
+## Status: MIRROR FIX (GHOST + DESTINATION) WRITTEN, WAITING FOR CI + IN-GAME TEST
 - [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
       0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
 - [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
@@ -36,9 +36,17 @@
       после OK — Inventory::setItem(srcIndex, EMPTY_ITEM) через thunk 0xac7c368 (vt+0x68),
       с проверками идентичности playerInv/inventory, границ вектора и «слот всё ещё тотем»;
       EMPTY_ITEM 0xecb0518 рантайм-валидируется (vtable 0xe982d28, count=0).
+- [x] «Тотем ставится только при открытии инвентаря»: тот же корень (зеркало не узнаёт
+      назначение: слот-инфы ответа применяются лишь к моделям экрана, которых при закрытом
+      экране нет; флаг mgr+8 == 1 у пользователя — запрос уходит и принимается, EVIDENCE §9).
+      Фикс: applyMirror() после OK зеркалит назначение через игру — offhand через
+      Player::setOffhandSlot 0xac9c694 (ветка flag!=0 → 0xaf736f4 → PlayerInventory
+      vt+0x68(slot 1, stack), локально), hotbar через Inventory::setItem 0xac7c368 — и
+      затем чистит источник; перезапись запрещена, если слот назначения не Empty/Totem.
 - [ ] CI зелёный? (сборка — только через GitHub Actions, локально нет NDK/g++)
-- [ ] Тест фикса фантома в игре (чек-лист EVIDENCE §9: пустой слот-источник, предмет
-      кладётся/выбрасывается, повторные срабатывания не ломаются)
+- [ ] Тест фиксов в игре (чек-лист EVIDENCE §10: тотем сразу в левой руке без открытия
+      инвентаря; пустой слот-источник; предмет кладётся/выбрасывается; повторные
+      срабатывания не ломаются)
 - [ ] Автокликер (ветка `autoclicker` от `autototem-rebuild`)
 
 ## Implementation summary
@@ -50,16 +58,24 @@
   предметах и при осевшем main-hand тотеме — refill выбранного слота (cid 28 slot=selected,
   источник никогда не selected, занятый слот не трогаем). Пустая offhand без срабатывания —
   idle-постановка тотема. Все решения — planRefill(), покрыто тестами.
-- Все хелперы (getOffhand/getSelected/isItem/place/guard/finish/add/payload/netId) и оба
-  HashedString верифицируются по entry-байтам/хэшу; любое несовпадение → fail closed.
+- Хелперы (getOffhand/getSelected/isItem/place/guard/finish/add/payload/netId/setItem/
+  setOffhand) и оба HashedString верифицируются по entry-байтам/хэшу; любое несовпадение →
+  fail closed.
+- Зеркало ответа (applyMirror на OK, game thread): назначение (offhand через
+  Player::setOffhandSlot 0xac9c694 при флаге mgr!=0; hotbar через Inventory::setItem
+  0xac7c368) → очистка источника через Inventory::setItem(src, EMPTY_ITEM); слот
+  назначения трогается только пока он Empty (уже Totem — не трогаем; иное — выходим).
 - Логи: хуки → срабатывание → запрос (cid, slot, netId, requestId) → статус ответа
-  (OK/ERROR/timeout, retry N/2, giving up).
+  (OK/ERROR/timeout, retry N/2, giving up) → «Mirrored ... into the offhand/hotbar slot» →
+  «Cleared the ghost totem ...».
 
 ## Next
 1. push ветки `autototem-rebuild`, дождаться Android CI (native core tests + APK).
-2. Пользователь проверяет фикс фантома (EVIDENCE §9): слот-источник после авто-постановки
-   пуст, предмет кладётся/выбрасывается, повторные срабатывания работают.
-3. Если фантом остался — логи `LeviAutoTotem` (особенно «Cleared the ghost totem ...» /
-   «Source slot %d no longer mirrors a totem») и дальше по симптомам.
+2. Пользователь проверяет оба фикса (EVIDENCE §10): тотем сразу в левой руке без открытия
+   инвентаря; слот-источник после авто-постановки пуст, предмет кладётся/выбрасывается,
+   повторные срабатывания работают.
+3. Если тотем всё ещё не появляется без инвентаря — логи `LeviAutoTotem` (особенно
+   «Mirrored the totem ...» / «Offhand mirror skipped ...» / «Source slot %d no longer
+   mirrors a totem»).
 4. Затем ветка `autoclicker` (CPS 1..20 с разгоном, атака тем же путём, что и кнопка —
    образец attackhook.cpp slot 112 swing).
