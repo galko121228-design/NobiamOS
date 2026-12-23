@@ -239,6 +239,24 @@
   адреса проверяются entry-байтами до установки хуков; слот +0x700 дополнительно сверяется
   resolveVtableFunction. Логи t= на каждом шаге.
 
+## v7 не сработал в игре → найден и исправлен баг валидации heap-объектов (дек 2026)
+- Тест v7 (2d31206, CI зелёный): экран вообще не мелькает, а тотем не ставится ДАЖЕ при
+  открытом пользователем инвентаре. Оба симптома — один баг: isReadable (dl_iterate_phdr
+  по PT_LOAD загруженных библиотек) видит ТОЛЬКО библиотеки; heap-объекты он всегда
+  «не находит». В v7 им проверяли: ClientInstance (validClientInstance) → открытие
+  никогда не запускалось (нет мелькания); модель контейнера в Scan/Opening → путь
+  «пользователь открыл инвентарь» всегда отбрасывался (тотем не ставится). Тот же баг
+  был в listener-проверке applyMirror (v5) — нотифай руки никогда не стрелял.
+- Фикс: heap-объект валидируется через его vtable (vtable лежит в библиотеке —
+  isReadable для неё корректен): новый хелпер heapVtableOf(obj) = vptr(obj) с
+  isReadable(vptr). validClientInstance — как раньше (2 слота CI); модель контейнера —
+  новый validContainerModel: слоты vtable +0x10 → 0xabd8c1c (getContainerId) и
+  +0x20 → 0xabd8c2c (getType); проверено дампом vtable Hud (0xe8954d0) И Chest
+  (0xe52bfd0) — обе наследуют ContainerManagerModel, слоты не переопределены.
+  Listener applyMirror — heapVtableOf вместо isReadable(listener).
+- isReadable остался только для адресов внутри libminecraftpe.so (entry-байты,
+  EMPTY_ITEM, хэши, vtable-указатели) — для этого он и писался.
+
 ## Статус
 - [x] Триггер, дескрипторы, containerId, слоты, билдер запроса — CONFIRMED
 - [x] getOffhand/setOffhand/isTotem/getEquippedTotem — CONFIRMED

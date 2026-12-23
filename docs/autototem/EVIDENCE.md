@@ -425,3 +425,36 @@ Entry-байты (32): ff 03 02 d1 fd 7b 05 a9 fd 43 01 91 f6 57 06 a9 f4 4f 07 
   и ставится ли модель +0x568 (лог «container opened by the server»).
 - Флаг mgr+8 при открытом экране (sendRequest Busy-ретраи до таймаута).
 - Мелькание экрана (ожидаемо ~5-8 тиков; скрытие — следующий шаг, п.4 плана).
+
+
+## 15. isReadable не применим к heap-объектам — CONFIRMED (баг v7)
+
+`isReadable` обходит `dl_iterate_phdr` по PT_LOAD-сегментам ЗАГРУЖЕННЫХ БИБЛИОТЕК —
+адреса в куче он не находит никогда. Функция писалась для адресов внутри
+libminecraftpe.so (entry-байты, EMPTY_ITEM, HashedString-слоты) — там она корректна.
+Ошибка v7: ей проверяли heap-объекты:
+
+- `validClientInstance([player+0xc40])`: ClientInstance живёт в куче → проверка всегда
+  false → «ClientInstance is unavailable» → InteractPacket никогда не отправлялся
+  (симптом: экран инвентаря не мелькает);
+- модель контейнера `[player+0x568]` в фазах Scan/Opening: модель в куче → проверка
+  всегда false → путь «пользователь сам открыл инвентарь» отбрасывался до отправки
+  (симптом: тотем не ставится даже при открытом инвентаре);
+- listener `[player+0x788]` в applyMirror (ещё из v5): нотифай видимой руки никогда
+  не стрелял — совпадает с тем, что v5 не изменил ничего в тесте.
+
+### Фикс: валидация heap-объекта через его vtable
+Живой объект хранит vtable-указатель на +0 — и vtable лежит ВНУТРИ библиотеки, где
+isReadable корректен. Хелпер `heapVtableOf(obj)`: vptr = [obj], 0 если null или
+isReadable(vptr) = false. Чтение +0 у живого объекта — ровно то, что игра сама делает
+при каждом виртуальном вызове.
+
+Проверка модели контейнера (validContainerModel): vtable должна содержать в слотах
+- `+0x10` → `base+0xabd8c1c` (ContainerManagerModel::getContainerId, `ldrb w0,[x0,#0x50]`)
+- `+0x20` → `base+0xabd8c2c` (getType, `ldrb w0,[x0,#0x51]`)
+
+Подтверждено дампами RELA-аддр-поинтов (elf.py): HudContainerManagerModel vtable
+0xe8954d0 и ChestContainerManagerModel vtable 0xe52bfd0 — ОБЕ содержат 0xabd8c1c/+0x10
+и 0xabd8c2c/+0x20 (наследуют базу без переопределения), т.е. проверка не отсекает
+чужие контейнеры и не пропускает битые указатели. ClientInstance валидируется как
+раньше (vt[0x108]=0x5f0f440, vt[0xa48]=0x5f2a594), но через heapVtableOf.

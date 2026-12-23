@@ -5,7 +5,7 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: v7 (SERVER-AUTHORIZED OPEN/TRANSFER/CLOSE STATE MACHINE) WRITTEN, WAITING FOR CI + IN-GAME TEST
+## Status: v7.1 (HEAP-VTABLE VALIDATION FIX) WRITTEN, WAITING FOR CI + IN-GAME TEST
 - [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
       0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
 - [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
@@ -105,6 +105,13 @@
 - [ ] CI зелёный? (сборка — только через GitHub Actions, локально нет NDK/g++)
 - [ ] Тест v7 в игре (чек-лист EVIDENCE §10; экран инвентаря может мелькать на ~5-8 тиков
       — это пункт 4 плана, скрывать потом)
+- [x] Тест v7 (2d31206): «Не работает, экран даже не мелькает, тотем не ставится и при
+      открытом пользователем инвентаре» → КОРЕНЬ НАЙДЕН И ИСПРАВЛЕН: isReadable
+      (dl_iterate_phdr по библиотекам) не видит heap-объекты; им проверяли CI, модель
+      контейнера и listener → обе новые проверки всегда false → v7 была no-op
+      (EVIDENCE §15). Фикс: heapVtableOf (валидация через vtable объекта, она в
+      библиотеке) + validContainerModel (слоты vtable модели +0x10→0xabd8c1c,
+      +0x20→0xabd8c2c — подтверждено дампами Hud И Chest vtable). Логика v7 не менялась.
 - [ ] Пункт 4 плана: не показывать экран, если открытие наше (обработчик ContainerOpen /
       подавление UI-контроллера [player+0x578])
 - [ ] Автокликер (ветка `autoclicker` от `autototem-rebuild`)

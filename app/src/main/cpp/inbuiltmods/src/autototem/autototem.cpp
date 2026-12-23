@@ -367,6 +367,10 @@ constexpr size_t kContainerModelTypeOffset = 0x51;   // u8 container type id (ge
                                                      // ldrb w0,[x0,#0x51]; setter 0xabd8c34)
 constexpr uint8_t kInventoryContainerType = 0x1f;    // HudContainerManagerModel (ctor 0xabde8f8
                                                      // calls vt[0x28](this, 0x1f))
+constexpr size_t kModelGetContainerIdSlot = 0x10;     // model vtable -> 0xabd8c1c (ldrb [x0+0x50])
+constexpr uintptr_t kModelGetContainerIdRva = 0xabd8c1c;
+constexpr size_t kModelGetTypeSlot = 0x20;            // model vtable -> 0xabd8c2c (ldrb [x0+0x51])
+constexpr uintptr_t kModelGetTypeRva = 0xabd8c2c;     // (Hud/Chest both inherit these slots)
 constexpr size_t kCiGetLocalPlayerSlot = 0x108;      // ClientInstance vtable -> 0x5f0f440
 constexpr size_t kCiSenderGetterSlot = 0xa48;        // ClientInstance vtable -> 0x5f2a594
 constexpr size_t kPlayerInventory = 0x580;           // PlayerInventory*
@@ -646,6 +650,19 @@ inline T load(const void *base, size_t offset) {
   T value;
   std::memcpy(&value, static_cast<const uint8_t *>(base) + offset, sizeof(T));
   return value;
+}
+
+// Heap objects (ClientInstance, container models, event listeners) live OUTSIDE the loaded
+// libraries: isReadable (dl_iterate_phdr over PT_LOAD segments) always reports them as
+// unreadable - it is only valid for addresses inside libminecraftpe.so. The vtable pointer
+// such a live object holds, however, does point into the library, so a heap object is
+// validated through its vtable: read the pointer at +0 (exactly what the game itself does
+// on these objects every call) and require it to land inside a loaded library.
+inline uintptr_t heapVtableOf(const void *object) {
+  if (object == nullptr) return 0;
+  const uintptr_t vptr = load<uintptr_t>(object, 0);
+  if (vptr == 0 || !isReadable(reinterpret_cast<const void *>(vptr))) return 0;
+  return vptr;
 }
 
 void setStateAndLog(int state, const char *message) {
@@ -976,15 +993,16 @@ void applyMirror(void *self) {
   if (mirror.dstContainer == autototem::kContainerOffhand && fresh != nullptr &&
       g_eventCtxGetter != nullptr && g_eventCtor != nullptr) {
     void *listener = load<void *>(self, kPlayerEventListener);
-    if (listener == nullptr || !isReadable(listener)) {
+    // The listener is a heap object: validate it through its vtable (heapVtableOf), not
+    // isReadable (dl_iterate_phdr only covers the loaded libraries, never the heap).
+    const uintptr_t listenerVtable = heapVtableOf(listener);
+    if (listenerVtable == 0) {
       LOGE("Offhand notify skipped: the player event listener is missing");
       return;
     }
-    const void *listenerVtable = load<const void *>(listener, 0);
     const EventDispatchFn dispatch =
-        (listenerVtable != nullptr && isReadable(listenerVtable))
-            ? load<EventDispatchFn>(listenerVtable, kEventListenerDispatchSlot)
-            : nullptr;
+        load<EventDispatchFn>(reinterpret_cast<const void *>(listenerVtable),
+                              kEventListenerDispatchSlot);
     if (dispatch == nullptr || !isExecutable(reinterpret_cast<const void *>(dispatch))) {
       LOGE("Offhand notify skipped: the listener dispatch slot is invalid");
       return;
@@ -1035,6 +1053,21 @@ inline uint8_t containerTypeOf(uintptr_t model) {
   return load<uint8_t>(reinterpret_cast<const void *>(model), kContainerModelTypeOffset);
 }
 
+// The manager is a heap object, so it is validated through its vtable (see heapVtableOf).
+// Every container model (Hud/Chest/...) inherits ContainerManagerModel without overriding
+// the id/type accessors: both vtables dump +0x10 -> 0xabd8c1c, +0x20 -> 0xabd8c2c.
+bool validContainerModel(uintptr_t model) {
+  if (model == 0 || g_base == 0) return false;
+  const uintptr_t vptr = heapVtableOf(reinterpret_cast<const void *>(model));
+  if (vptr == 0) return false;
+  if (load<uintptr_t>(reinterpret_cast<const void *>(vptr), kModelGetContainerIdSlot) !=
+      g_base + kModelGetContainerIdRva) {
+    return false;
+  }
+  return load<uintptr_t>(reinterpret_cast<const void *>(vptr), kModelGetTypeSlot) ==
+         g_base + kModelGetTypeRva;
+}
+
 // Closes the inventory screen ONLY when it is the one this mod opened: g_ownedManager must
 // still be the installed manager. Vanilla close routine LocalPlayer vt[0x700] = 0x65424ec:
 // drains the queue, sends ContainerClosePacket (type 0xf7), clears [player+0x568/+0x570]
@@ -1071,11 +1104,11 @@ bool closeOwnedInventory(void *self, uint64_t now, const char *why) {
 
 // Validates the ClientInstance pointer from [player+0xc40] against the two vtable slots the
 // inventory key handler dereferences first (getLocalPlayer +0x108, sender +0xa48).
+// CI is a heap object, so it is validated through its vtable (see heapVtableOf).
 bool validClientInstance(uintptr_t ci) {
   if (ci == 0 || g_base == 0) return false;
-  if (!isReadable(reinterpret_cast<const void *>(ci))) return false;
-  const uintptr_t vptr = load<uintptr_t>(reinterpret_cast<const void *>(ci), 0);
-  if (vptr == 0 || !isReadable(reinterpret_cast<const void *>(vptr))) return false;
+  const uintptr_t vptr = heapVtableOf(reinterpret_cast<const void *>(ci));
+  if (vptr == 0) return false;
   if (load<uintptr_t>(reinterpret_cast<const void *>(vptr), kCiGetLocalPlayerSlot) !=
       g_base + kCiGetLocalPlayerRva) {
     return false;
@@ -1228,8 +1261,8 @@ void tickHook(void *self) {
     // [player+0x568]. Timeout kStepTimeoutMs, then retry (failAttempt).
     const uintptr_t manager = containerManagerOf(self);
     if (manager != 0) {
-      if (!isReadable(reinterpret_cast<const void *>(manager))) {
-        LOGE("t=%llu container manager 0x%" PRIxPTR " is not readable",
+      if (!validContainerModel(manager)) {
+        LOGE("t=%llu container manager 0x%" PRIxPTR " failed the vtable check",
              (unsigned long long)now, manager);
         g_ownedManager = 0;
         g_phase = RefillPhase::Scan;
@@ -1430,8 +1463,8 @@ void tickHook(void *self) {
   // uses the screen that is already open or opens the player inventory itself.
   const uintptr_t manager = containerManagerOf(self);
   if (manager != 0) {
-    if (!isReadable(reinterpret_cast<const void *>(manager))) {
-      LOGE("t=%llu container manager 0x%" PRIxPTR " is not readable",
+    if (!validContainerModel(manager)) {
+      LOGE("t=%llu container manager 0x%" PRIxPTR " failed the vtable check",
            (unsigned long long)now, manager);
       return;
     }
