@@ -840,14 +840,16 @@ bool installHooks() {
     LOGE("Totem hash slot is not readable: 0x%" PRIxPTR, totemSlot);
     return false;
   }
-  const void *totemHashString = load<const void *>(reinterpret_cast<const void *>(base), kTotemHashSlotRva);
+  const void *totemHashString =
+      load<const void *>(reinterpret_cast<const void *>(base), kTotemHashSlotRva);
   if (totemHashString == nullptr || !isReadable(totemHashString) ||
       load<uint64_t>(totemHashString, 0) != kTotemHash) {
     LOGE("Totem HashedString at 0x%" PRIxPTR " is not minecraft:totem_of_undying",
          reinterpret_cast<uintptr_t>(totemHashString));
     return false;
   }
-  const void *shieldHashString = load<const void *>(base, kShieldHashSlotRva);
+  const void *shieldHashString =
+      load<const void *>(reinterpret_cast<const void *>(base), kShieldHashSlotRva);
   if (shieldHashString == nullptr || !isReadable(shieldHashString) ||
       load<uint64_t>(shieldHashString, 0) != kShieldHash) {
     LOGE("Shield HashedString at 0x%" PRIxPTR " is not minecraft:shield",
