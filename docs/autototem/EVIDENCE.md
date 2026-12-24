@@ -461,6 +461,12 @@ isReadable(vptr) = false. Чтение +0 у живого объекта — р�
 
 ## 16. Модель инвентаря НИКОГДА не появляется в [player+0x568] — CONFIRMED (причина отказа v7.1)
 
+> ОПРОВЕРГНУТО в v9.2 (см. §22): модель инвентаря появляется в `[player+0x568]` — это
+> `CraftingContainerManagerModel` (vptr `base+0xe895350`, type `0xff`). Раздел верен
+> только в том, что Hud-модель (type `0x1f`, vtable `0xe8954d0`) ставится один раз в
+> `[player+0x790]` и в `+0x568` не попадает; вывод «любой указатель в +0x568 — чужой»
+> неверен.
+
 Тест v7.1 (cffdc9e) в игре: экран инвентаря открывается сам, но тотем не переносится и
 экран не закрывается. Мод в фазе Opening ждал модель с типом 0x1f в `[player+0x568]`.
 Статически доказано, что этого не происходит никогда:
@@ -662,3 +668,64 @@ PocketMine-MP — не цель, а открытый эталон серверн
 
 Согласуется с нашим result=50: источник (cid 28 slot 1) прошёл, отказал dst-слот (cid 34
 slot 1). Значит в dst SlotInfo или в схеме действий есть отличие от того, что шлёт ваниль.
+
+## 22. Тест v9.2 в игре: причина result=50 — запрос без открытого экрана; модель инвентаря — CraftingContainerManagerModel (vptr base+0xe895350, type 0xff) — CONFIRMED (v9.2/v9.3)
+
+Тест v9.2 (`555ee77`, CI success), лог 12:57:11–12:57:18 и повтор 12:57:39.
+
+### Запросы
+- Наши `Request #-11` и `#-13` (Place, src cid=28 slot=0 → dst cid=34 slot=1) ушли ДО
+  появления экрана: перед ними в логе
+  `a screen is already open without a container model (gates=11, failedDirect=0/2):
+  sending the Place request without opening anything`, `[player+0x568]` пуст.
+  Ответ сервера: `Response for request #-11: ERROR result=50`.
+- Ванильный драг на открытом моде экране (`factory call #2 place own=0`, 12:57:14.513):
+  `src cid=28 slot=0` (хотбар) → `dst cid=34 slot=1` (offhand), `rawId=0 hasVal=0 var=0`,
+  `amount=1`, action `type=1 hasSrc=1 hasDst=1 amount=1`, `requestId=-15 result=0`.
+- Наш `Request #-11/#-13`: ТЕ ЖЕ поля и одно действие Place (`type=1 hasSrc=1 hasDst=1
+  amount=1`), та же схема SlotInfo/payload. Отличие только одно: на момент ванильного
+  Place экран инвентаря был открыт, на момент нашего — нет.
+- Схема запроса верна: Take+Place/Swap/курсор ваниль не использует; хватает одного
+  прямого Place. Хвост payload в action после первых 4 байт (значение net-id, variant 0) —
+  неинициализированный мусор и у ванили, и у нас; сервер на него не смотрит.
+- `screenGates=11` и в idle без экрана, и с открытым инвентарём → гейты 0xc40b27c/0xc3d2e94
+  не различают наличие экрана; ветка «прямая отправка без открытия» и счётчики
+  `g_directTimeouts`/`kMaxDirectTimeouts` удалены в v9.3, гейты оставлены только в
+  heartbeat-логе.
+
+### Модель экрана инвентаря
+- После `InteractPacket action 6` (12:57:11.327) через ~70 мс в `[player+0x568]` появилась
+  модель: `vtable=base+0xe895350, cid=0x03, type=0xff`; при втором открытии (12:57:39) —
+  `cid=0x04, type=0xff`. cid растёт на каждом открытии (динамический id контейнера) —
+  для распознавания не годится. `validContainerModel` проходит (getter cid @+0x50 =
+  0xabd8c1c, getter type @+0x51 = 0xabd8c2c).
+- vptr `0xe895350` = vtable `0xe895340` + 0x10; RTTI: `CraftingContainerManagerModel`
+  (typeinfo `...29CraftingContainerManagerModel`). Ctor `0xabd9388` (единственный
+  вызыватель `0x5957d40`): база `0xabd77b4`, пишет vptr `0xe895350`, поля `+0x13c/+0x13d/
+  +0x13e` из w3/w4/w5, строку `+0x140` (`0xe41f730`), `+0x158..` (`0xb216668`),
+  `+0x1a0..` (`0xb57d708`), `+0x1c8..` (`0xb9f58e4`), `+0x248=0`; затем
+  `ldrb w8,[x19,#0x13c]; mov w8,#-1; cneg w1,w8,ne; vt[0x28](this,w1)`: при
+  `[this+0x13c]==0` тип = `0xff`, иначе `1`.
+- Фабрика `0x5957c1c` (строит `CraftingContainerManagerModel`; `w3=(x19!=0)`,
+  `w4=(x20!=0)`, `w5=(x25!=0)`) ← `0x5957984` внутри `0x59578f8` (аллоцирует объект
+  0x288 байт, кладёт `0xff` в локальную структуру, устанавливает модель через
+  `0xabfe054(player, shared_ptr)`) ← `0x592508c` ← `0x5924ba0` (вызывающие `0x4be701c`
+  и `0x5a5673c`).
+- Вывод: экран инвентаря = модель в `[player+0x568]` с vptr `base+0xe895350` и типом
+  `0xff`. Любая другая модель (и эта же с другим типом) — чужой контейнер. §16 опровергнут
+  в части «модель не появляется»: Hud-модель (type `0x1f`) действительно живёт только в
+  `+0x790`, а инвентарь ставит `CraftingContainerManagerModel` в `+0x568`.
+
+### Решение v9.3
+- Place отправляется ТОЛЬКО при установленной модели инвентаря (`isInventoryModel`:
+  `validContainerModel` + vtable rel `0xe895350` + type `0xff`).
+- Scan: модель инвентаря уже есть (пользовательский экран) → использовать как есть,
+  `g_weOpenedScreen=false`, не закрывать; чужая модель → ждать, ничего не слать; модели
+  нет → открыть `InteractPacket action 6` (`g_weOpenedScreen=true`).
+- Opening: ждать появления модели инвентаря (до 1000 мс); при появлении запомнить её в
+  `g_ownedManager` → ContainerWait; чужая модель → оставить, Scan; таймаут → закрыть свой
+  экран и failAttempt.
+- ContainerWait: settle 3 тика, затем Place через очередь (тик дренит очередь сам при
+  gates=11); пропажа модели или чужая модель → Scan (для своего экрана — failAttempt).
+- AwaitingResponse: модель инвентаря — ожидаемая (ownership сохраняется), чужая — не наша;
+  успех → applyMirror → 3 тика руки → закрыть только если экран открывал мод.
