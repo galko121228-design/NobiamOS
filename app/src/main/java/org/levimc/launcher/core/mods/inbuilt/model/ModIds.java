@@ -15,6 +15,7 @@ public final class ModIds {
     public static final String TAB_LIST = "tab_list";
     public static final String FULLBRIGHT = "fullbright";
     public static final String AUTO_TOTEM = "auto_totem";
+    public static final String AUTO_CLICKER = "auto_clicker";
     /** Config key (position / size / opacity) of the unified FPS + ping + CPS panel. */
     public static final String HUD_PANEL = "hud_panel";
     public static final String FPS_UNLOCK = "fps_unlock";

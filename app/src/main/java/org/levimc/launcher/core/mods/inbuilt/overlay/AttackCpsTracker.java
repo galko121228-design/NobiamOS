@@ -6,6 +6,7 @@ import android.view.MotionEvent;
 
 import org.levimc.launcher.core.minecraft.MinecraftVersionCompatibility;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AttackCpsMod;
+import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod;
 import org.levimc.launcher.preloader.PreloaderInput;
 
 import java.util.ArrayDeque;
@@ -26,11 +27,14 @@ import java.util.concurrent.atomic.AtomicInteger;
  *    confirmed native hook touch input is not guessed at all (fail closed).
  *  - mouse: only the primary (left) button press edge is counted directly; secondary
  *    presses and native events caused while the mouse is active are ignored.
+ *  - Auto Clicker: synthetic clicks fired through the native attack-press routine are real
+ *    attacks without a touch edge, so they are reported through {@link #notifySyntheticAttack()}
+ *    and counted directly.
  *
  * Raw input edges are observed before any consumer can swallow the event, while native
  * events are polled from the sequence counter on the overlay's own lightweight timer.
  */
-final class AttackCpsTracker {
+public final class AttackCpsTracker {
     private static final long CPS_WINDOW_MS = 1000L;
     private static final long TAP_HISTORY_MS = 300L;
     private static final long MOUSE_NATIVE_SUPPRESS_MS = 150L;
@@ -256,6 +260,12 @@ final class AttackCpsTracker {
         if (delta <= 0) return;
         if (delta > MAX_EVENTS_PER_POLL) delta = MAX_EVENTS_PER_POLL;
 
+        // While the Auto Clicker is armed its own clicks also bump the native sequence
+        // without any touch edge to pair with; each synthetic click is reported directly
+        // through notifySyntheticAttack() instead, so the edge pairing is suspended to
+        // keep phantom pairs (and a phantom attack-hold) out of the counter.
+        if (AutoClickerMod.isRunning()) return;
+
         // Native swings caused by mouse clicks/buttons are accounted as mouse presses only.
         if (mousePrimaryDown
                 || (mouseActivityAt != 0 && now - mouseActivityAt < MOUSE_NATIVE_SUPPRESS_MS)) {
@@ -334,6 +344,17 @@ final class AttackCpsTracker {
         synchronized (LOCK) {
             trimClicksLocked(SystemClock.uptimeMillis());
             return clickTimes.size();
+        }
+    }
+
+    /**
+     * Reports one attack that was fired through the native attack-press routine instead of
+     * a physical input edge (Auto Clicker). Counted directly while a CPS view is active.
+     */
+    public static void notifySyntheticAttack() {
+        synchronized (LOCK) {
+            if (!active) return;
+            addClickLocked(SystemClock.uptimeMillis());
         }
     }
 

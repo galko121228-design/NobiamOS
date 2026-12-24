@@ -11,6 +11,7 @@ import org.levimc.launcher.core.mods.inbuilt.ExternalModBridge;
 import org.levimc.launcher.core.minecraft.MinecraftActivity;
 import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager;
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds;
+import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoTotemMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod;
 
@@ -108,6 +109,7 @@ public class InbuiltOverlayManager {
         modActiveStates.put(ModIds.TAB_LIST, false);
         modActiveStates.put(ModIds.FULLBRIGHT, false);
         modActiveStates.put(ModIds.AUTO_TOTEM, false);
+        modActiveStates.put(ModIds.AUTO_CLICKER, false);
         modActiveStates.put(ModIds.SNAPLOOK, false);
         modActiveStates.put(ModIds.FREELOOK, false);
         modActiveStates.put(ModIds.VIRTUAL_CURSOR, false);
@@ -126,6 +128,7 @@ public class InbuiltOverlayManager {
         modPositionMap.put(ModIds.SNAPLOOK, nextY + SPACING * 8);
         modPositionMap.put(ModIds.VIRTUAL_CURSOR, nextY + SPACING * 9);
         modPositionMap.put(ModIds.FREELOOK, nextY + SPACING * 10);
+        modPositionMap.put(ModIds.AUTO_CLICKER, nextY + SPACING * 11);
 
         if (zoomOverlay == null) {
             zoomOverlay = new ZoomOverlay(activity);
@@ -156,6 +159,7 @@ public class InbuiltOverlayManager {
         restorePersistedInbuiltModState(manager, ModIds.TAB_LIST);
         restorePersistedInbuiltModState(manager, ModIds.FULLBRIGHT);
         restorePersistedInbuiltModState(manager, ModIds.AUTO_TOTEM);
+        restorePersistedInbuiltModState(manager, ModIds.AUTO_CLICKER);
         restorePersistedInbuiltModState(manager, ModIds.SNAPLOOK);
         restorePersistedInbuiltModState(manager, ModIds.FREELOOK);
         restorePersistedInbuiltModState(manager, ModIds.VIRTUAL_CURSOR);
@@ -193,6 +197,16 @@ public class InbuiltOverlayManager {
                 AutoTotemMod.setEnabled(enabled);
             }
             return;
+        }
+        if (ModIds.AUTO_CLICKER.equals(modId)) {
+            // The menu switch starts/stops the click engine; the generic tail below
+            // then shows/hides the floating toggle button.
+            if (activity instanceof MinecraftActivity game) {
+                game.applyAutoClickerPreference();
+            } else {
+                AutoClickerMod.syncRange(InbuiltModManager.getInstance(activity));
+                AutoClickerMod.setEnabled(enabled);
+            }
         }
         boolean wasEnabled = modActiveStates.getOrDefault(modId, false);
         modActiveStates.put(modId, enabled);
@@ -330,6 +344,12 @@ public class InbuiltOverlayManager {
                 cursorOverlay.show(savedX, savedY);
                 overlays.add(cursorOverlay);
                 modOverlayMap.put(modId, cursorOverlay);
+                break;
+            case ModIds.AUTO_CLICKER:
+                AutoClickerOverlay autoClicker = new AutoClickerOverlay(activity);
+                autoClicker.show(savedX, savedY);
+                overlays.add(autoClicker);
+                modOverlayMap.put(modId, autoClicker);
                 break;
         }
     }
@@ -548,6 +568,22 @@ public class InbuiltOverlayManager {
             return InbuiltModManager.getInstance(activity).resolveInbuiltModEnabled(modId, false);
         }
         return modActiveStates.getOrDefault(modId, false);
+    }
+
+    /**
+     * Applies the AutoClicker runtime state when it is toggled from its own
+     * floating button (the persisted switch was already flipped by the caller).
+     * Unlike handleModToggle this keeps the button overlay visible in both
+     * states.
+     */
+    public void applyAutoClickerState(boolean enabled) {
+        modActiveStates.put(ModIds.AUTO_CLICKER, enabled);
+        if (activity instanceof MinecraftActivity game) {
+            game.applyAutoClickerPreference();
+        } else {
+            AutoClickerMod.syncRange(InbuiltModManager.getInstance(activity));
+            AutoClickerMod.setEnabled(enabled);
+        }
     }
 
 

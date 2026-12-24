@@ -18,6 +18,7 @@ add_library(inbuiltmods SHARED
     src/tablist/tablist.cpp
     src/attackhook/attackhook.cpp
     src/autototem/autototem.cpp
+    src/autoclicker/autoclicker.cpp
 )
 
 target_include_directories(inbuiltmods PRIVATE 

@@ -437,6 +437,13 @@ constexpr size_t kClosePacketSize = 0x40;  // ctor writes up to +0x2e; padded ge
 constexpr uint8_t kContainerTypeNone = 0xf7;  // ContainerType::NONE (as the vanilla close sends)
 constexpr uintptr_t kCiGetLocalPlayerRva = 0x5f0f440; // ClientInstance vt +0x108
 constexpr uintptr_t kCiSenderGetterRva = 0x5f2a594;   // ClientInstance vt +0xa48
+// ClientInstance vtable itself (data): used at install time to confirm the
+// verified 1.21.80 layout through the vtable CONTENTS (slots +0x108/+0xa48)
+// instead of the function entry bytes. An inline hook on getLocalPlayer
+// (installed by the AutoClicker module before this module in some orders)
+// rewrites the function entry but never touches the vtable slots, so the
+// data check keeps both modules order-independent.
+constexpr uintptr_t kCiVtableRva = 0xe5f65a0;          // ClientInstance vtable
 
 // Inventory key handler 0x5ef60ac: sub sp,sp,#0xc0; stp x29,x30,[sp,#0x80]; add x29,sp,#0x80;
 // str x23,[sp,#0x90]; stp x22,x21,[sp,#0xa0]; stp x20,x19,[sp,#0xb0]; mrs x23,tpidr_el0;
@@ -462,15 +469,10 @@ constexpr uint8_t kCloseInventoryEntry[] = {
 
 // ClientInstance::getLocalPlayer 0x5f0f440 (vtable +0x108): sub sp,sp,#0x50; stp x29,x30,[sp,#0x30];
 // add x29,sp,#0x30; str x19,[sp,#0x40]; mrs x19,tpidr_el0; add x1,x0,#0x158; ldr x8,[x19,#0x28]
-constexpr uint8_t kCiGetLocalPlayerEntry[] = {
-    0xff, 0x43, 0x01, 0xd1, 0xfd, 0x7b, 0x03, 0xa9,
-    0xfd, 0xc3, 0x00, 0x91, 0xf3, 0x23, 0x00, 0xf9,
-};
-
-// ClientInstance::getSender 0x5f2a594 (vtable +0xa48): ldr x0,[x0,#0xd0]; ret
-constexpr uint8_t kCiSenderGetterEntry[] = {
-    0x00, 0x68, 0x40, 0xf9, 0xc0, 0x03, 0x5f, 0xd6,
-};
+// (No entry-byte verification: the AutoClicker module installs an inline hook
+// on this function, so its entry bytes may be a trampoline when this module
+// installs after it. The ClientInstance vtable data check below verifies the
+// same 1.21.80 profile without coupling to hook state.)
 
 // 1.21.80 layouts.
 constexpr size_t kPlayerItemStackNetManager = 0x9e8; // ItemStackNetManagerClient*
@@ -2604,12 +2606,23 @@ bool installHooks() {
   const uintptr_t closePacketCtorAddr = verifyHelper(
       kClosePacketCtorRva, kClosePacketCtorEntry, sizeof(kClosePacketCtorEntry),
       "close packet ctor");
-  const uintptr_t ciLocalPlayerAddr = verifyHelper(
-      kCiGetLocalPlayerRva, kCiGetLocalPlayerEntry, sizeof(kCiGetLocalPlayerEntry),
-      "ClientInstance getLocalPlayer");
-  const uintptr_t ciSenderAddr = verifyHelper(
-      kCiSenderGetterRva, kCiSenderGetterEntry, sizeof(kCiSenderGetterEntry),
-      "ClientInstance sender getter");
+  // ClientInstance vtable layout: slots +0x108 (getLocalPlayer) and +0xa48
+  // (sender) must hold the verified 1.21.80 targets. Verified through the
+  // vtable contents - inline hooks rewrite function entries, never vtable
+  // slots - so this stays correct regardless of module install order.
+  const uintptr_t ciVtableAddr = base + kCiVtableRva;
+  if (!isReadable(reinterpret_cast<const void *>(ciVtableAddr))
+      || load<uintptr_t>(reinterpret_cast<const void *>(ciVtableAddr),
+                         kCiGetLocalPlayerSlot)
+             != base + kCiGetLocalPlayerRva
+      || load<uintptr_t>(reinterpret_cast<const void *>(ciVtableAddr),
+                         kCiSenderGetterSlot)
+             != base + kCiSenderGetterRva) {
+    LOGE("AutoTotem ClientInstance vtable at 0x%" PRIxPTR
+         " did not match the verified 1.21.80 profile",
+         ciVtableAddr);
+    return false;
+  }
   if (responseAddr == 0 || getOffhandAddr == 0 || getSelectedAddr == 0 || isItemAddr == 0 ||
       placeFactoryAddr == 0 || takeFactoryAddr == 0 || swapFactoryAddr == 0 ||
       payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 ||
@@ -2617,8 +2630,7 @@ bool installHooks() {
       stackAssignAddr == 0 || eventCtxGetterAddr == 0 || eventCtorAddr == 0 ||
       drainAddr == 0 || gate1Addr == 0 || gate2Addr == 0 || openInventoryAddr == 0 ||
       closeInventoryAddr == 0 || showScreenAddr == 0 || containerOpenAddr == 0 ||
-      closePacketCtorAddr == 0 || ciLocalPlayerAddr == 0 ||
-      ciSenderAddr == 0) {
+      closePacketCtorAddr == 0) {
     return false;
   }
   // The close routine must also be what the LocalPlayer vtable slot +0x700 points to:

@@ -597,6 +597,10 @@ Migration must complete before Nobiam can continue.</string>
     <string name="inbuilt_mod_fullbright_desc">Makes the world fully bright by forcing the lightmap to maximum. Verified for Minecraft 1.21.80 only; stays disabled on other builds.</string>
     <string name="inbuilt_mod_auto_totem">Auto Totem</string>
     <string name="inbuilt_mod_auto_totem_desc">Automatically moves a Totem of Undying into your offhand when it is empty or after the totem activates. Verified for Minecraft 1.21.80 only; stays disabled on other builds.</string>
+    <string name="inbuilt_mod_autoclicker">Auto Clicker</string>
+    <string name="inbuilt_mod_autoclicker_desc">Attacks automatically through the same path as the attack button. Toggle it with the floating button; the click rate ramps from the minimum to the maximum CPS you set. Verified for Minecraft 1.21.80 only; stays disabled on other builds.</string>
+    <string name="mod_config_auto_clicker_min_cps" formatted="false">Min CPS</string>
+    <string name="mod_config_auto_clicker_max_cps" formatted="false">Max CPS</string>
     <string name="potion_hud_title">POTIONS</string>
     <string name="potion_hud_drag_hint">DRAG TO MOVE</string>
     <string name="potion_hud_unsupported">Potion data unavailable</string>

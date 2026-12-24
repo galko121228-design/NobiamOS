@@ -278,6 +278,25 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
+     * Auto Clicker captures the ClientInstance through a byte-verified inline hook on
+     * {@code ClientInstance::getLocalPlayer} (vtable slot 0x108, RVA 0x5f0f440) and runs the
+     * attack-button press routine (RVA 0x5efa140) on the Android main thread, which is the
+     * thread the game itself dispatches attack input on. The vtable slot, the entry prefixes
+     * of the hooked/called functions and the shared action handler were verified against
+     * 1.21.80 only, so the native module refuses to install elsewhere (fail closed).
+     */
+    public static boolean hasAutoClickerProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasAutoClickerProfile() {
+        return hasAutoClickerProfile(currentVersion);
+    }
+
+    /**
      * The bundled Preloader rules are ordered from newest minimum version to oldest.
      * From 1.26.60 onward they try the 1.26.60 signature family; if a signature no
      * longer matches, native hooks fail closed and the global Mod Menu is used.

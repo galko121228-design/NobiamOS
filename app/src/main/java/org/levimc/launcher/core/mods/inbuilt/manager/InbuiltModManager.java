@@ -37,6 +37,8 @@ public class InbuiltModManager {
     private static final String KEY_ZOOM_TRANSITION_DURATION = "zoom_transition_duration";
     private static final String KEY_CURSOR_SENSITIVITY = "cursor_sensitivity";
     private static final String KEY_FREELOOK_SENSITIVITY = "freelook_sensitivity";
+    private static final String KEY_AUTO_CLICKER_MIN_CPS = "auto_clicker_min_cps";
+    private static final String KEY_AUTO_CLICKER_MAX_CPS = "auto_clicker_max_cps";
     private static final String KEY_OVERLAY_POSITION_X_PREFIX = "overlay_pos_x_";
     private static final String KEY_OVERLAY_POSITION_Y_PREFIX = "overlay_pos_y_";
     private static final String KEY_OVERLAY_LOCK_PREFIX = "overlay_lock_";
@@ -49,6 +51,10 @@ public class InbuiltModManager {
     private static final int DEFAULT_ZOOM_TRANSITION_DURATION = 150;
     private static final int DEFAULT_CURSOR_SENSITIVITY = 120;
     private static final int DEFAULT_FREELOOK_SENSITIVITY = 100;
+    public static final int AUTO_CLICKER_CPS_MIN = 1;
+    public static final int AUTO_CLICKER_CPS_MAX = 20;
+    public static final int DEFAULT_AUTO_CLICKER_MIN_CPS = 5;
+    public static final int DEFAULT_AUTO_CLICKER_MAX_CPS = 10;
 
     private static volatile InbuiltModManager instance;
     private final SharedPreferences prefs;
@@ -349,6 +355,28 @@ public class InbuiltModManager {
 
     public void setFreelookSensitivity(int sensitivity) {
         prefs.edit().putInt(KEY_FREELOOK_SENSITIVITY, Math.max(10, Math.min(300, sensitivity))).apply();
+    }
+
+    public int getAutoClickerMinCps() {
+        return clampAutoClickerCps(prefs.getInt(KEY_AUTO_CLICKER_MIN_CPS,
+                DEFAULT_AUTO_CLICKER_MIN_CPS));
+    }
+
+    public void setAutoClickerMinCps(int cps) {
+        prefs.edit().putInt(KEY_AUTO_CLICKER_MIN_CPS, clampAutoClickerCps(cps)).apply();
+    }
+
+    public int getAutoClickerMaxCps() {
+        return clampAutoClickerCps(prefs.getInt(KEY_AUTO_CLICKER_MAX_CPS,
+                DEFAULT_AUTO_CLICKER_MAX_CPS));
+    }
+
+    public void setAutoClickerMaxCps(int cps) {
+        prefs.edit().putInt(KEY_AUTO_CLICKER_MAX_CPS, clampAutoClickerCps(cps)).apply();
+    }
+
+    private static int clampAutoClickerCps(int cps) {
+        return Math.max(AUTO_CLICKER_CPS_MIN, Math.min(AUTO_CLICKER_CPS_MAX, cps));
     }
 
     public int getOverlayPositionX(String modId, int defaultX) {

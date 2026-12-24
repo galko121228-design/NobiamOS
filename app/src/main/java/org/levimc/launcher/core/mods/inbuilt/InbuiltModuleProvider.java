@@ -6,6 +6,7 @@ import android.content.Context;
 import org.levimc.launcher.R;
 import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager;
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds;
+import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod;
 import org.levimc.launcher.core.mods.inbuilt.overlay.InbuiltOverlayManager;
 
 import java.util.ArrayList;
@@ -25,6 +26,8 @@ public final class InbuiltModuleProvider {
     private static final String CFG_ZOOM_TRANSITION = "zoom_transition";
     private static final String CFG_ZOOM_KEYBIND = "zoom_keybind";
     private static final String CFG_FREELOOK_SENSITIVITY = "freelook_sensitivity";
+    private static final String CFG_AUTO_CLICKER_MIN_CPS = "auto_clicker_min_cps";
+    private static final String CFG_AUTO_CLICKER_MAX_CPS = "auto_clicker_max_cps";
 
     private InbuiltModuleProvider() {
     }
@@ -76,6 +79,9 @@ public final class InbuiltModuleProvider {
                 groupName));
         mods.add(create(activity, manager, overlayManager, ModIds.AUTO_TOTEM,
                 R.string.inbuilt_mod_auto_totem, R.string.inbuilt_mod_auto_totem_desc,
+                groupName));
+        mods.add(create(activity, manager, overlayManager, ModIds.AUTO_CLICKER,
+                R.string.inbuilt_mod_autoclicker, R.string.inbuilt_mod_autoclicker_desc,
                 groupName));
         mods.add(create(activity, manager, overlayManager, ModIds.FPS_UNLOCK,
                 R.string.inbuilt_mod_fps_unlock, R.string.inbuilt_mod_fps_unlock_desc,
@@ -179,6 +185,21 @@ public final class InbuiltModuleProvider {
                     UnifiedMod.ConfigType.SLIDER_INT,
                     "100", "10", "300",
                     String.valueOf(manager.getFreelookSensitivity())));
+        } else if (ModIds.AUTO_CLICKER.equals(modId)) {
+            configs.add(config(CFG_AUTO_CLICKER_MIN_CPS,
+                    context.getString(R.string.mod_config_auto_clicker_min_cps),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.DEFAULT_AUTO_CLICKER_MIN_CPS),
+                    String.valueOf(InbuiltModManager.AUTO_CLICKER_CPS_MIN),
+                    String.valueOf(InbuiltModManager.AUTO_CLICKER_CPS_MAX),
+                    String.valueOf(manager.getAutoClickerMinCps())));
+            configs.add(config(CFG_AUTO_CLICKER_MAX_CPS,
+                    context.getString(R.string.mod_config_auto_clicker_max_cps),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.DEFAULT_AUTO_CLICKER_MAX_CPS),
+                    String.valueOf(InbuiltModManager.AUTO_CLICKER_CPS_MIN),
+                    String.valueOf(InbuiltModManager.AUTO_CLICKER_CPS_MAX),
+                    String.valueOf(manager.getAutoClickerMaxCps())));
         }
         return configs;
     }
@@ -239,6 +260,14 @@ public final class InbuiltModuleProvider {
                 break;
             case CFG_FREELOOK_SENSITIVITY:
                 manager.setFreelookSensitivity(parseInt(value, manager.getFreelookSensitivity()));
+                break;
+            case CFG_AUTO_CLICKER_MIN_CPS:
+                manager.setAutoClickerMinCps(parseInt(value, manager.getAutoClickerMinCps()));
+                AutoClickerMod.syncRange(manager);
+                break;
+            case CFG_AUTO_CLICKER_MAX_CPS:
+                manager.setAutoClickerMaxCps(parseInt(value, manager.getAutoClickerMaxCps()));
+                AutoClickerMod.syncRange(manager);
                 break;
             default:
                 break;
