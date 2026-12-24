@@ -290,13 +290,15 @@
       * disable посреди скрытой попытки шлёт скрытый close (серверный контейнер не
         утекает); resetTransientState чистит все скрытые флаги;
       * баннер «AutoTotem v9.5 hooked … openSwallow=0x6751a7c closePacket=0x8ebcd84».
-- [ ] CI для v9.5 + тест в игре: тотем ставится в offhand БЕЗ мелькания экрана; в логе:
+- [x] CI для v9.5 + тест в игре: тотем ставится в offhand БЕЗ мелькания экрана; в логе:
       `open (hidden): sending InteractPacket action 6` → `hidden open: swallowed the
       inventory ContainerOpen event (windowId=0x…)` → `hidden inventory opened` →
       `hidden inventory ready … sending the Place request without a screen` → `OK
       (hidden)` → `hidden container closed … ContainerClosePacket sent`. Свои ручные
       инвентарь/сундук открываются как обычно (события проходят насквозь).
-- [ ] Автокликер (ветка `autoclicker` от `autototem-rebuild`)
+      ПОДТВЕРЖДЕНО ПОЛЬЗОВАТЕЛЕМ В ИГРЕ (75dd3ee, CI #101 success): тотем ставится,
+      экран не мелькает. Цель AutoTotem достигнута.
+- [ ] Автокликер (ветка `autoclicker` от `autototem-rebuild`) — В РАБОТЕ
 
 ## Implementation summary
 - Хук 1: LocalPlayer::tick (slot 25) — вся логика в игровом потоке: снятие ответа (seq),
