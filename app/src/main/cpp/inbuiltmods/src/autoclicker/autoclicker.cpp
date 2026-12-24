@@ -93,6 +93,19 @@ constexpr int32_t kMaxCps = 20;
 constexpr int32_t kDefaultMinCps = 5;
 constexpr int32_t kDefaultMaxCps = 10;
 
+// 1.21.80 screen-state candidates (the bundled preloader rules cover 1.26.30+
+// only, so no Java-side screen observation exists on this build). These are the
+// two data bytes the game's own attack-button press routine (RVA 0x5efa140)
+// reads before it presses: CI+0x5c0 (checked inverted by CI->vt[0x5e8]()) and
+// (CI+0x5d8)+0x270 (non-zero blocks the attack when the touch gate at
+// (*(CI+0xd8))->vt[0x78]() is true). They are logged once per second while the
+// scheduler is armed so a real in-game session tells us which of them (if any)
+// discriminates gameplay from the inventory/pause/chat screens - then it can
+// become a native fail-closed gate. Pure data reads inside the ClientInstance
+// allocation, guarded by the vtable revalidation below.
+constexpr size_t kCiByte5c0Offset = 0x5c0;              // CI byte flag #1
+constexpr size_t kCiByte270Offset = 0x5d8 + 0x270;      // sub-object (CI+0x5d8) byte flag #2
+
 // A click is refused when ClientInstance::getLocalPlayer has not been seen
 // for this long: in gameplay it is called every frame, so this both stops
 // clicks outside gameplay and protects against a stale, freed ClientInstance.
@@ -134,6 +147,7 @@ std::atomic<uint32_t> g_clickCount{0};
 uint64_t g_nextClickAtNs = 0;
 bool g_firing = false;
 uint32_t g_rng = 0;
+uint64_t g_lastDiagNs = 0;
 
 bool isExecutable(const void *pointer) {
   struct Query {
@@ -276,6 +290,29 @@ uint64_t pickIntervalNs() {
   return 1000000000ull / static_cast<uint64_t>(cps);
 }
 
+// Screen-state diagnostics: once per second while the scheduler is armed it
+// prints the two candidate screen bytes the game's own press routine reads
+// (see the constants above) plus the ClientInstance freshness. A real game
+// session (gameplay vs inventory vs pause vs chat) then shows whether either
+// byte discriminates them, and it can become a fail-closed gate. Read-only.
+void logScreenDiagnostics(uint64_t now) {
+  if (now - g_lastDiagNs < 1000000000ull) return;
+  g_lastDiagNs = now;
+  const uintptr_t ci = g_clientInstance.load(std::memory_order_relaxed);
+  if (ci == 0 || !validClientInstance(ci)) {
+    LOGI("diag: no client instance yet (tid=%u)", currentTid());
+    return;
+  }
+  const auto *ciObj = reinterpret_cast<const uint8_t *>(ci);
+  const int b5c0 = load<uint8_t>(ciObj, kCiByte5c0Offset);
+  const int b270 = load<uint8_t>(ciObj, kCiByte270Offset);
+  const uint64_t seen = g_ciSeenNs.load(std::memory_order_relaxed);
+  const uint64_t freshMs = (seen != 0 && now >= seen) ? (now - seen) / 1000000ull : 9999;
+  LOGI("diag: ci5c0=%d obj270=%d freshMs=%llu clicks=%u (tid=%u)",
+       b5c0, b270, (unsigned long long)freshMs,
+       g_clickCount.load(std::memory_order_relaxed), currentTid());
+}
+
 // Runs one attack through the shared action handler with the captured
 // (fresh, re-validated) ClientInstance. Game thread only.
 bool fireClick() {
@@ -326,6 +363,7 @@ void scheduleClicks() {
     return;
   }
   const uint64_t now = nowNs();
+  logScreenDiagnostics(now);
   if (!g_firing) {
     // Fresh schedule: the first click lands one interval after arming.
     g_firing = true;

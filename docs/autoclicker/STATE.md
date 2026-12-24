@@ -29,10 +29,20 @@
   счётчик автокликера (`nativeGetClickCount`) и кормит AttackCpsTracker напрямую.
 - **Захват CI** — хук `CI::getLocalPlayer` (слот 0x108): атомарные store указателя +
   timestamp; ревалидация по vtable-слотам и freshness 500 мс перед каждым кликом.
-- **Гейт (fail closed)**: `updateHud` (10 Гц) пушит `nativeSetGate` только при
+- **Гейт (fail closed, два режима)**: `updateHud` (10 Гц) пушит `nativeSetGate` при
   `resumed && !hudEditorMode && !launcherControlsHidden && isModActive && !modMenu &&
-  isConfirmedGameplayHudStrict() && !isKeyboardInputActive()`; без фолбэка
-  «shouldForceGlobalModMenu → true». `onPause`/`hideAllOverlays` → armed=OFF + gate=OFF.
+  !isKeyboardInputActive()` + экранная проверка:
+  - **Экраны наблюдаемы (1.26.30+)**: строгая проверка `isConfirmedGameplayHudStrict()`
+    (hudScreen открыто, gameMenu/pauseMenu закрыты) — прелоадер-хуки ставятся по
+    правилам сигнатур.
+  - **Экраны ненаблюдаемы (1.21.80)**: фолбэк `shouldForceGlobalModMenu() → true` (как
+    QuickDrop): остаются только лаунчерские проверки выше. Причина: правила
+    hudScreenOpenSig/pauseMenuOpenSig/isShowingMenu есть только для min 1.26.30
+    (`hasPreloaderMenuHookProfile = isAtLeast(1.26.30)`), на 1.21.80 хуки не ставятся →
+    isHudScreenOpen()/isShowingMenu()/isPauseMenuOpen() всегда false. Чат всё равно
+    ловится: `isKeyboardInputActive()` (= text-widget активен || preloader IME visible —
+    в чате активен текст-виджет игры).
+  `onPause`/`hideAllOverlays` → armed=OFF + gate=OFF.
 - **Разделение состояния**: тумблер меню (persisted) = существование кнопки; armed
   (runtime, кнопка) = работает ли движок; при выключении модуля armed сбрасывается.
 
@@ -49,24 +59,26 @@
   (никем не хукается), тик — по vtable-данным (раньше entry-байты тика).
 - CI vtable данные: +0x108/+0xa48 (валидация CI) и +0x618/+0xa10/+0xa18 (путь клика).
 
-## Статус: v2 собрана (CI green), ожидает теста в игре
+## Статус: v2.1 — фолбэк-гейт + native-диагностика экранов (в сборке)
 
 - [x] Реверс: рецепт 0x5efa1c8..0x5efa20c (BL на 0x5efd0b4 подтверждён дизассемблером);
       0x5efd0b4 читает action id только из *x1 (671 инстр., см. EVIDENCE §2);
       потоки: игровой = поток тика (autototem).
-- [x] Native: `common/synthetic_attack.h`, `autoclicker.cpp` v2 (драйвер-тик, прямой
-      вызов, планировщик, счётчик), правка `attackhook.cpp` (флаг), правка autototem
-      (якорь handleActorEvent + тик по vtable-данным).
-- [x] Java: `AutoClickerMod` = мост (setArmed/setGate/syncRange/consumeClickDelta);
-      `AttackCpsTracker` без паузы edge-pairing, poll синтетики; `AutoClickerOverlay`
-      armed-тумблер + акцентная подсветка; `BaseOverlayButton.isFreeDragEnabled()`
-      (drag вне HUD editor в WM-пути, как уже было в fallback-пути); гейт в
-      `InbuiltOverlayManager.updateHud` + сброс в setResumed(false); onPause → disarm;
-      `MinecraftActivity.applyAutoClickerPreference` не дизармит при простом resume.
-- [x] Статические проверки (check_autoclicker.py): баланс скобок, non-ASCII — ok.
-- [x] CI собрал APK (ветка `autoclicker`, коммит e777d55; правка после первого
-      падения: effectively-final локали в setRange-лямбде).
-- [ ] Тест в игре (см. «Критерии приёмки» ниже). До подтверждения — «работает» НЕ писать.
+- [x] Причина жалобы «не работает» найдена (см. «Гейт»): на 1.21.80 прелоадер не может
+      наблюдать экраны — strict-гейт никогда не открывался → кликов не было. QuickDrop
+      в этой же ситуации работает через фолбэк shouldForceGlobalModMenu → true.
+- [x] Java-гейт `updateAutoClickerGate` переписан: фолбэк при ненаблюдаемых экранах,
+      в лог добавлены armed + screenObservable, в state-битмаску — armed.
+- [x] Native-диагностика: `logScreenDiagnostics` в `scheduleClicks` — раз в секунду при
+      firing-состоянии логирует байты-кандидаты `ci5c0` (CI+0x5c0) и `obj270`
+      ((CI+0x5d8)+0x270) — те же байты, которые читает press-рутина игры перед ударом
+      (CI+0x5c0 проверяет инвертированно vt[0x5e8](); байт 0x270 ненулевой блокирует
+      атаку при включённом touch-гейте vt[0x78]() у *(CI+0xd8)). Пока только лог,
+      НЕ блокирует клики — семантика не доказана, блокировка вслепую могла бы снова
+      «убить» модуль. Guard: validClientInstance + freshness 500 мс.
+- [x] Статические проверки (check_autoclicker.py): все файлы зелёные.
+- [ ] CI сборка v2.1 (ветка `autoclicker`). До подтверждения в игре — «работает» НЕ писать.
+- [ ] Тест в игре (см. «Критерии приёмки» ниже).
 
 ## Критерии приёмки (тест в игре)
 1. Тумблер меню → кнопка видна; тап по кнопке → подсветка акцентом + клики; повторный
@@ -102,5 +114,13 @@
 | Shared attack action handler (вызываем напрямую; хук attackhook) | 0x5efd0b4 |
 
 ## Открытые вопросы
-- Нет. Клик-путь доказан; при провале теста в игре — смотреть логи gate/tid и
-  поведение CPS-счётчика.
+- **Детект инвентаря/паузы на 1.21.80** (чат уже ловится `isKeyboardInputActive`).
+  Эмпирический путь: по логам диагностики `diag: ci5c0=… obj270=…` из реальной игровой
+  сессии (геймплей vs инвентарь vs пауза) определить, дискриминирует ли один из
+  байтов экраны; если да — ввести его как native fail-closed гейт. Отвергнутые пути
+  реверса: g3 (0x5f1ca44) — строковый/векторный ресолвер, не про экраны; CI слоты
+  150/151 — нет мелких bool-геттеров; RTTI-скан — vtable HudScreen в 1.21.80 не
+  существует (есть ScreenController'ы: BaseScreen 0xe5aa5d8, InGamePlayScreen 0xe5a8ec8);
+  сигнатуры 1.26 на 1.21.80 — несовпадение/опасно. Autototem screenGates (0xc40b27c/
+  0xc3d2e94, hash-lookup компонентов player+8) = 11 в обычном геймплее — не
+  дискриминируют (комментарий «with no screen open they are 0» опровергнут практикой).

@@ -1171,25 +1171,46 @@ public class InbuiltOverlayManager {
      * Pushes the gameplay gate for the Auto Clicker (about 10 Hz, on change
      * only). One logcat line per change (tag AutoClickerModGate) explains why
      * the clicks are allowed or refused.
+     *
+     * The game-side screen state (HUD screen / game menu / pause menu) is only
+     * observable when the preloader's screen hooks resolved (the bundled
+     * signature rules cover 1.26.30+; on 1.21.80 they do not and
+     * shouldForceGlobalModMenu() stays true). When it is observable the strict
+     * confirmed-gameplay-HUD requirement applies; when it is not, the gate
+     * falls back to the launcher-side checks only (launcher mod menu, chat
+     * keyboard, HUD editor, hidden controls, paused activity) - the same
+     * fallback QuickDrop already uses for its visibility. The chat keyboard
+     * is still caught by isKeyboardInputActive().
      */
     private void updateAutoClickerGate() {
+        boolean screenStateObservable =
+                !org.levimc.launcher.preloader.PreloaderInput.shouldForceGlobalModMenu();
+        boolean screenOk;
+        if (screenStateObservable) {
+            screenOk = isConfirmedGameplayHudStrict();
+        } else {
+            screenOk = true;  // unobservable on this build - launcher checks only
+        }
         boolean allowed = resumed && overlaysEnabled && !hudEditorMode && !launcherControlsHidden
                 && isModActive(ModIds.AUTO_CLICKER)
                 && (modMenuButton == null || !modMenuButton.isMenuShowing())
-                && isConfirmedGameplayHudStrict()
+                && screenOk
                 && !(activity instanceof MinecraftActivity game && game.isKeyboardInputActive());
+        boolean armed = AutoClickerMod.isArmed();
         boolean hud = org.levimc.launcher.preloader.PreloaderInput.isHudScreenOpen();
         boolean menu = org.levimc.launcher.preloader.PreloaderInput.isShowingMenu();
         boolean pause = org.levimc.launcher.preloader.PreloaderInput.isPauseMenuOpen();
         boolean launcherMenu = modMenuButton != null && modMenuButton.isMenuShowing();
         int state = (allowed ? 1 : 0) | (hud ? 2 : 0) | (menu ? 4 : 0) | (pause ? 8 : 0)
                 | (launcherMenu ? 16 : 0) | (launcherControlsHidden ? 32 : 0)
-                | (hudEditorMode ? 64 : 0) | (resumed ? 128 : 0);
+                | (hudEditorMode ? 64 : 0) | (resumed ? 128 : 0) | (armed ? 256 : 0)
+                | (screenStateObservable ? 512 : 0);
         if (state == lastAutoClickerGateState) return;
         lastAutoClickerGateState = state;
         AutoClickerMod.setGate(allowed);
         Log.i("AutoClickerModGate", (allowed ? "allowed" : "refused")
-                + ": hudScreen=" + hud + " gameMenu=" + menu + " pauseMenu=" + pause
+                + ": armed=" + armed + " screenObservable=" + screenStateObservable
+                + " hudScreen=" + hud + " gameMenu=" + menu + " pauseMenu=" + pause
                 + " launcherMenu=" + launcherMenu + " controlsHidden=" + launcherControlsHidden
                 + " hudEditor=" + hudEditorMode + " resumed=" + resumed);
     }
