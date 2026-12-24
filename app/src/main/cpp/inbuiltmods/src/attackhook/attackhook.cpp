@@ -10,6 +10,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "common/synthetic_attack.h"
 #include "pl/memory/Hook.hpp"
 #include "pl/memory/Vtable.hpp"
 
@@ -116,7 +117,12 @@ bool matchesEntry(uintptr_t address, const uint8_t *expected, size_t size) {
 }
 
 void localPlayerSwingHook(void *self) {
-  g_attackSequence.fetch_add(1, std::memory_order_release);
+  // Synthetic Auto Clicker attacks are counted through the AutoClicker counter
+  // (reported by Java through the AutoClicker click counter), never through the touch edge
+  // pairing below.
+  if (gSyntheticAttackDepth.load(std::memory_order_relaxed) == 0) {
+    g_attackSequence.fetch_add(1, std::memory_order_release);
+  }
   if (g_localPlayerSwingOrig != nullptr) {
     g_localPlayerSwingOrig(self);
   }
@@ -127,7 +133,9 @@ void localPlayerSwingHook(void *self) {
 // the Java tracker still requires a fresh touch-down edge for each event.
 void touchAttackActionHook(void *client, const int32_t *actionId, void *source,
                            void *context) {
-  if (actionId != nullptr) {
+  // Same synthetic-click exclusion as the swing hook above.
+  if (gSyntheticAttackDepth.load(std::memory_order_relaxed) == 0
+      && actionId != nullptr) {
     const int32_t id = *actionId;
     if (id == kActionDestroyOrAttack || id == kActionBuildOrAttack) {
       g_attackSequence.fetch_add(1, std::memory_order_release);

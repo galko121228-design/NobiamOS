@@ -396,21 +396,22 @@ public abstract class BaseOverlayButton {
                 float dx = event.getRawX() - initialTouchX;
                 float dy = event.getRawY() - initialTouchY;
                 if (Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD) {
-                    if (isHudEditorMode && !isLocked) {
+                    if (!isLocked && (isHudEditorMode || isFreeDragEnabled())) {
                         isDragging = true;
                     }
                     if (longPressRunnable != null) {
                         handler.removeCallbacks(longPressRunnable);
                     }
                 }
-                if (isDragging && isHudEditorMode && windowManager != null && overlayView != null) {
+                if (isDragging && (isHudEditorMode || isFreeDragEnabled())
+                        && windowManager != null && overlayView != null) {
                     OverlayBounds.Position position = OverlayBounds.clampPosition(
                         activity, overlayView, snapEditorCoord(initialX + dx), snapEditorCoord(initialY + dy));
                     wmParams.x = position.x;
                     wmParams.y = position.y;
                     windowManager.updateViewLayout(overlayView, wmParams);
                 }
-                return isHudEditorMode || !isDragging;
+                return isHudEditorMode || !isLocked || !isDragging;
 
             case MotionEvent.ACTION_UP:
                 if (longPressRunnable != null) {
@@ -418,7 +419,7 @@ public abstract class BaseOverlayButton {
                 }
                 if (finishTap(v, event)) {
                     handler.post(dispatchTap);
-                } else if (isDragging && isHudEditorMode) {
+                } else if (isDragging && (isHudEditorMode || isFreeDragEnabled())) {
                     savePosition(wmParams.x, wmParams.y);
                 }
                 if (!isHudEditorMode) {
@@ -440,6 +441,9 @@ public abstract class BaseOverlayButton {
         }
         return false;
     }
+
+    /** true: the button can also be dragged outside the HUD editor while not locked. */
+    protected boolean isFreeDragEnabled() { return false; }
 
     protected void savePosition(int x, int y) {
         InbuiltModManager.getInstance(activity).setOverlayPosition(getModId(), x, y);

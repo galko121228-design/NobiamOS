@@ -27,9 +27,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  *    confirmed native hook touch input is not guessed at all (fail closed).
  *  - mouse: only the primary (left) button press edge is counted directly; secondary
  *    presses and native events caused while the mouse is active are ignored.
- *  - Auto Clicker: synthetic clicks fired through the native attack-press routine are real
- *    attacks without a touch edge, so they are reported through {@link #notifySyntheticAttack()}
- *    and counted directly.
+ *  - Auto Clicker: synthetic clicks are dispatched by the native engine on the game
+ *    thread (attackhook.cpp skips them through the shared synthetic flag), so the
+ *    native module counts them in its own counter and the tracker polls that delta
+ *    directly - no touch edge is needed and none is fabricated.
  *
  * Raw input edges are observed before any consumer can swallow the event, while native
  * events are polled from the sequence counter on the overlay's own lightweight timer.
@@ -113,6 +114,8 @@ public final class AttackCpsTracker {
         lastSequence = 0L;
         legacyPending.set(0);
         nextLegacyCheckAt = 0L;
+        // Do not replay synthetic Auto Clicker attacks from before this view.
+        AutoClickerMod.resetClickCounter();
         if (active) ensureHookLocked(SystemClock.uptimeMillis());
     }
 
@@ -241,6 +244,12 @@ public final class AttackCpsTracker {
     private static void pollNativeAttacksLocked(long now) {
         ensureHookLocked(now);
 
+        // Synthetic Auto Clicker clicks are real attacks without a touch edge
+        // to pair with: attackhook.cpp skips them (gSyntheticAttackDepth), the
+        // native engine counts them in its own counter and they are reported
+        // here directly, independent of the mouse suppression below.
+        pollSyntheticAttacksLocked(now);
+
         long delta;
         if (MinecraftVersionCompatibility.hasAttackCpsProfile()) {
             if (!AttackCpsMod.isHookAvailable()) return;
@@ -260,18 +269,19 @@ public final class AttackCpsTracker {
         if (delta <= 0) return;
         if (delta > MAX_EVENTS_PER_POLL) delta = MAX_EVENTS_PER_POLL;
 
-        // While the Auto Clicker is armed its own clicks also bump the native sequence
-        // without any touch edge to pair with; each synthetic click is reported directly
-        // through notifySyntheticAttack() instead, so the edge pairing is suspended to
-        // keep phantom pairs (and a phantom attack-hold) out of the counter.
-        if (AutoClickerMod.isRunning()) return;
-
         // Native swings caused by mouse clicks/buttons are accounted as mouse presses only.
         if (mousePrimaryDown
                 || (mouseActivityAt != 0 && now - mouseActivityAt < MOUSE_NATIVE_SUPPRESS_MS)) {
             return;
         }
         processNativeEventsLocked((int) delta, now);
+    }
+
+    private static void pollSyntheticAttacksLocked(long now) {
+        int delta = AutoClickerMod.consumeClickDelta();
+        for (int i = 0; i < delta; i++) {
+            addClickLocked(now);
+        }
     }
 
     private static void processNativeEventsLocked(int count, long now) {
@@ -344,17 +354,6 @@ public final class AttackCpsTracker {
         synchronized (LOCK) {
             trimClicksLocked(SystemClock.uptimeMillis());
             return clickTimes.size();
-        }
-    }
-
-    /**
-     * Reports one attack that was fired through the native attack-press routine instead of
-     * a physical input edge (Auto Clicker). Counted directly while a CPS view is active.
-     */
-    public static void notifySyntheticAttack() {
-        synchronized (LOCK) {
-            if (!active) return;
-            addClickLocked(SystemClock.uptimeMillis());
         }
     }
 

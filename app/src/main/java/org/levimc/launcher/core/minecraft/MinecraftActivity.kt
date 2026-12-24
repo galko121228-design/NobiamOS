@@ -175,7 +175,7 @@ class MinecraftActivity : MainActivity() {
     private fun stopInbuiltModServices() {
         FullbrightMod.setEnabled(false)
         AutoTotemMod.setEnabled(false)
-        AutoClickerMod.setEnabled(false)
+        AutoClickerMod.setArmed(false)
         overlayManager?.hideAllOverlays()
         overlayManager = null
     }
@@ -246,8 +246,17 @@ class MinecraftActivity : MainActivity() {
         val manager = InbuiltModManager.getInstance(this)
         val enabled = manager.isModMenuEnabled &&
             manager.resolveInbuiltModEnabled(ModIds.AUTO_CLICKER, false)
+        // The menu switch only controls whether the floating toggle button
+        // exists; the runtime armed state belongs to that button. Installing
+        // the native hook and syncing the range is safe at any time; turning
+        // the module off always force-disarms the engine (fail closed).
+        if (enabled) {
+            AutoClickerMod.ensureHookAsync()
+        }
         AutoClickerMod.syncRange(manager)
-        AutoClickerMod.setEnabled(enabled)
+        if (!enabled) {
+            AutoClickerMod.setArmed(false)
+        }
     }
 
     /**
@@ -400,7 +409,10 @@ class MinecraftActivity : MainActivity() {
         fpsUnlock.setEnabled(false, mSurfaceView?.holder)
         FullbrightMod.setEnabled(false)
         AutoTotemMod.setEnabled(false)
-        AutoClickerMod.setEnabled(false)
+        // Stop the Auto Clicker completely while the game is not in the
+        // foreground: disarm (runtime, fail closed) - the gate also drops via
+        // setResumed(false) below.
+        AutoClickerMod.setArmed(false)
         overlayManager?.setResumed(false)
         nametagOverlay?.setActive(false)
         val shouldRestartAfterNormalExit = shouldRestartAfterNormalExit()

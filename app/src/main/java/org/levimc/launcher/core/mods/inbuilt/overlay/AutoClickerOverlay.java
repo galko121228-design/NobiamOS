@@ -1,23 +1,28 @@
 package org.levimc.launcher.core.mods.inbuilt.overlay;
 
 import android.app.Activity;
+import android.graphics.PorterDuff;
+import android.graphics.drawable.GradientDrawable;
 import android.widget.ImageButton;
 
 import org.levimc.launcher.R;
-import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager;
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod;
+import org.levimc.launcher.util.PersonalizationManager;
 
 /**
- * Auto Clicker toggle button.
+ * Auto Clicker floating toggle.
  *
- * One tap flips the mod's persistent on/off state (the same switch the mod menu
- * shows): on - the native attack clicks run with the configured min/max CPS
- * ramp, off - they stop immediately. The button itself stays visible in both
- * states and reflects them through its icon.
+ * The button exists while the module switch in the mod menu is on. A tap on
+ * the button arms/disarms the native click scheduler (a runtime state, not
+ * persisted: it always starts OFF, and it is force-disarmed when the module
+ * is switched off or the game is paused). While armed the button is
+ * highlighted with the launcher accent color; a drag moves the button (the
+ * tap detector keeps drags from toggling) and a long press opens the regular
+ * size/opacity/lock settings.
  */
 public class AutoClickerOverlay extends BaseOverlayButton {
-    private boolean lastRenderedActive = false;
+    private boolean lastRenderedArmed = false;
 
     public AutoClickerOverlay(Activity activity) {
         super(activity);
@@ -30,51 +35,63 @@ public class AutoClickerOverlay extends BaseOverlayButton {
 
     @Override
     protected int getIconResource() {
-        return isModActive() ? R.drawable.ic_autoclicker_enabled
+        return lastRenderedArmed ? R.drawable.ic_autoclicker_enabled
                 : R.drawable.ic_autoclicker_disabled;
     }
 
+    /** A tap toggles the runtime armed state; the module switch stays untouched. */
     @Override
     protected void onButtonClick() {
-        InbuiltModManager manager = InbuiltModManager.getInstance(activity);
-        boolean newState = !manager.resolveInbuiltModEnabled(ModIds.AUTO_CLICKER, false);
-        manager.setInbuiltModEnabled(ModIds.AUTO_CLICKER, newState);
-
-        InbuiltOverlayManager overlayManager = InbuiltOverlayManager.getInstance();
-        if (overlayManager != null) {
-            // Applies the runtime state without touching the button overlay
-            // (the button must stay visible in both states).
-            overlayManager.applyAutoClickerState(newState);
-        } else {
-            AutoClickerMod.syncRange(manager);
-            AutoClickerMod.setEnabled(newState);
-        }
-        updateButtonState(newState);
+        setArmedInternal(!AutoClickerMod.isArmed());
     }
 
-    private boolean isModActive() {
-        InbuiltOverlayManager overlayManager = InbuiltOverlayManager.getInstance();
-        return overlayManager != null && overlayManager.isModActive(ModIds.AUTO_CLICKER);
+    @Override
+    protected boolean isHoldButton() {
+        return false;
     }
 
-    private void updateButtonState(boolean active) {
-        lastRenderedActive = active;
-        if (overlayView != null) {
-            ImageButton btn = overlayView.findViewById(R.id.mod_overlay_button);
-            if (btn != null) {
-                btn.setImageResource(active ? R.drawable.ic_autoclicker_enabled
-                        : R.drawable.ic_autoclicker_disabled);
-                btn.setAlpha(getButtonOpacity());
-            }
-        }
+    /** The toggle can be repositioned directly in gameplay by dragging it. */
+    @Override
+    protected boolean isFreeDragEnabled() {
+        return true;
     }
 
     @Override
     public void tick() {
-        // Follow state changes made from the mod menu (or a fresh process).
-        boolean active = isModActive();
-        if (active != lastRenderedActive) {
-            updateButtonState(active);
+        // Follow state changes made outside this button (disarm on pause/module off).
+        boolean armed = AutoClickerMod.isArmed();
+        if (armed != lastRenderedArmed) {
+            applyArmedState(armed);
         }
+    }
+
+    private void setArmedInternal(boolean armed) {
+        AutoClickerMod.setArmed(armed);
+        applyArmedState(armed);
+    }
+
+    private void applyArmedState(boolean armed) {
+        lastRenderedArmed = armed;
+        if (overlayView == null) return;
+        ImageButton btn = overlayView.findViewById(R.id.mod_overlay_button);
+        if (btn == null) return;
+        btn.setImageResource(armed ? R.drawable.ic_autoclicker_enabled
+                : R.drawable.ic_autoclicker_disabled);
+        if (armed) {
+            // ON: accent highlight (app accent fill + on-accent icon tint).
+            PersonalizationManager pm = new PersonalizationManager(activity);
+            int accent = pm.getAccentColor(activity);
+            float density = activity.getResources().getDisplayMetrics().density;
+            GradientDrawable armedBackground = new GradientDrawable();
+            armedBackground.setShape(GradientDrawable.RECTANGLE);
+            armedBackground.setCornerRadius(12f * density);
+            armedBackground.setColor(accent);
+            btn.setBackground(armedBackground);
+            btn.setColorFilter(pm.getOnAccentColor(accent, activity), PorterDuff.Mode.SRC_IN);
+        } else {
+            btn.setBackgroundResource(R.drawable.bg_overlay_button);
+            btn.clearColorFilter();
+        }
+        btn.setAlpha(getButtonOpacity());
     }
 }

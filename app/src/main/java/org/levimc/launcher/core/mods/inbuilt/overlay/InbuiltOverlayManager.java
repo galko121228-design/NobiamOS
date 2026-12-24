@@ -199,13 +199,15 @@ public class InbuiltOverlayManager {
             return;
         }
         if (ModIds.AUTO_CLICKER.equals(modId)) {
-            // The menu switch starts/stops the click engine; the generic tail below
-            // then shows/hides the floating toggle button.
+            // The menu switch only controls whether the floating toggle button
+            // exists; the click engine itself is armed by a tap on that button.
+            // Disabling the module always force-disarms it (fail closed).
             if (activity instanceof MinecraftActivity game) {
                 game.applyAutoClickerPreference();
             } else {
                 AutoClickerMod.syncRange(InbuiltModManager.getInstance(activity));
-                AutoClickerMod.setEnabled(enabled);
+                AutoClickerMod.setArmed(false);
+                AutoClickerMod.setGate(false);
             }
         }
         boolean wasEnabled = modActiveStates.getOrDefault(modId, false);
@@ -568,22 +570,6 @@ public class InbuiltOverlayManager {
             return InbuiltModManager.getInstance(activity).resolveInbuiltModEnabled(modId, false);
         }
         return modActiveStates.getOrDefault(modId, false);
-    }
-
-    /**
-     * Applies the AutoClicker runtime state when it is toggled from its own
-     * floating button (the persisted switch was already flipped by the caller).
-     * Unlike handleModToggle this keeps the button overlay visible in both
-     * states.
-     */
-    public void applyAutoClickerState(boolean enabled) {
-        modActiveStates.put(ModIds.AUTO_CLICKER, enabled);
-        if (activity instanceof MinecraftActivity game) {
-            game.applyAutoClickerPreference();
-        } else {
-            AutoClickerMod.syncRange(InbuiltModManager.getInstance(activity));
-            AutoClickerMod.setEnabled(enabled);
-        }
     }
 
 
@@ -1117,6 +1103,10 @@ public class InbuiltOverlayManager {
             if (potionOverlay != null) potionOverlay.setVisibility(View.GONE);
             BaseOverlayButton tabListHidden = modOverlayMap.get(ModIds.TAB_LIST);
             if (tabListHidden != null) tabListHidden.setVisibility(View.GONE);
+            // No updateHud ticks run while not resumed: the gameplay gate
+            // must go down immediately (fail closed).
+            lastAutoClickerGateState = -1;
+            AutoClickerMod.setGate(false);
         }
     }
 
@@ -1164,6 +1154,46 @@ public class InbuiltOverlayManager {
         return visible ? View.VISIBLE : View.GONE;
     }
 
+    /**
+     * True only while the confirmed gameplay HUD is open, without the
+     * "no screen profile" fallback: without an observable screen state the
+     * Auto Clicker must never click (fail closed).
+     */
+    private static boolean isConfirmedGameplayHudStrict() {
+        return org.levimc.launcher.preloader.PreloaderInput.isHudScreenOpen()
+                && !org.levimc.launcher.preloader.PreloaderInput.isShowingMenu()
+                && !org.levimc.launcher.preloader.PreloaderInput.isPauseMenuOpen();
+    }
+
+    private int lastAutoClickerGateState = -1;
+
+    /**
+     * Pushes the gameplay gate for the Auto Clicker (about 10 Hz, on change
+     * only). One logcat line per change (tag AutoClickerModGate) explains why
+     * the clicks are allowed or refused.
+     */
+    private void updateAutoClickerGate() {
+        boolean allowed = resumed && overlaysEnabled && !hudEditorMode && !launcherControlsHidden
+                && isModActive(ModIds.AUTO_CLICKER)
+                && (modMenuButton == null || !modMenuButton.isMenuShowing())
+                && isConfirmedGameplayHudStrict()
+                && !(activity instanceof MinecraftActivity game && game.isKeyboardInputActive());
+        boolean hud = org.levimc.launcher.preloader.PreloaderInput.isHudScreenOpen();
+        boolean menu = org.levimc.launcher.preloader.PreloaderInput.isShowingMenu();
+        boolean pause = org.levimc.launcher.preloader.PreloaderInput.isPauseMenuOpen();
+        boolean launcherMenu = modMenuButton != null && modMenuButton.isMenuShowing();
+        int state = (allowed ? 1 : 0) | (hud ? 2 : 0) | (menu ? 4 : 0) | (pause ? 8 : 0)
+                | (launcherMenu ? 16 : 0) | (launcherControlsHidden ? 32 : 0)
+                | (hudEditorMode ? 64 : 0) | (resumed ? 128 : 0);
+        if (state == lastAutoClickerGateState) return;
+        lastAutoClickerGateState = state;
+        AutoClickerMod.setGate(allowed);
+        Log.i("AutoClickerModGate", (allowed ? "allowed" : "refused")
+                + ": hudScreen=" + hud + " gameMenu=" + menu + " pauseMenu=" + pause
+                + " launcherMenu=" + launcherMenu + " controlsHidden=" + launcherControlsHidden
+                + " hudEditor=" + hudEditorMode + " resumed=" + resumed);
+    }
+
     private void updateHud() {
         for (int i = 0; i < overlays.size(); ++i) overlays.get(i).tick();
         InbuiltModManager manager = InbuiltModManager.getInstance(activity);
@@ -1201,5 +1231,7 @@ public class InbuiltOverlayManager {
                 && (inbuiltVisible || manager.isOverlayShowEverywhere(ModIds.ARMOR_DURABILITY))));
         if (potionOverlay != null) potionOverlay.setVisibility(visibility(controlsVisible
                 && (inbuiltVisible || manager.isOverlayShowEverywhere(ModIds.POTION_HUD))));
+
+        updateAutoClickerGate();
     }
 }

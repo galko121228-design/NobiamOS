@@ -22,7 +22,7 @@
 //
 // Idle behaviour: an empty offhand gets a totem (Place); a shield or any other item in the
 //   offhand is never touched without an activation. NOTE: the previous design triggered only
-//   on ActorEvent 0x41 — the empty-offhand refill supersedes that (see EVIDENCE.md §2 for the
+//   on ActorEvent 0x41 -- the empty-offhand refill supersedes that (see EVIDENCE.md section 2 for the
 //   documented conflict). Detecting "the player opened their own inventory" is NOT possible
 //   with confirmed 1.21.80 facts (no packet exists for it), so nothing is guessed here.
 //
@@ -192,15 +192,9 @@ constexpr uintptr_t kShieldHashSlotRva = 0xeb6ca68;
 constexpr uint64_t kShieldHash = 0xa1cd604ea7d4cacfull;
 
 // Entry byte prefixes used to verify that the loaded library matches the 1.21.80 profile.
-// LocalPlayer::tick: str d8,[sp,#-0x70]!; stp x29,x30,[sp,#0x10]; ...; ldrb w8,[x0,#0xdc8]
-constexpr uint8_t kTickEntry[] = {
-    0xe8, 0x0f, 0x19, 0xfc, 0xfd, 0x7b, 0x01, 0xa9,
-    0xfd, 0x43, 0x00, 0x91, 0xfc, 0x6f, 0x02, 0xa9,
-    0xfa, 0x67, 0x03, 0xa9, 0xf8, 0x5f, 0x04, 0xa9,
-    0xf6, 0x57, 0x05, 0xa9, 0xf4, 0x4f, 0x06, 0xa9,
-    0xff, 0xc3, 0x09, 0xd1, 0x59, 0xd0, 0x3b, 0xd5,
-    0xf3, 0x03, 0x00, 0xaa, 0x28, 0x17, 0x40, 0xf9,
-};
+// LocalPlayer::tick is NOT entry-verified: the Auto Clicker also hooks it through
+// the GlossHook chain, so tick is validated through the vtable data instead
+// (slot 25 must resolve to base + kTickRva, see installHooks).
 
 // LocalPlayer::handleActorEvent: sub sp,sp,#0xb0; str d8,[sp,#0x70]; ...
 constexpr uint8_t kActorEventEntry[] = {
@@ -2501,24 +2495,11 @@ bool installHooks() {
     return false;
   }
 
-  const uintptr_t tickTarget = pl::memory::resolveVtableFunction(
-      kLocalPlayerTypeName, kTickVtableSlot, "libminecraftpe.so");
-  if (tickTarget == 0 || !isExecutable(reinterpret_cast<const void *>(tickTarget))) {
-    LOGE("Failed to resolve LocalPlayer::tick: 0x%" PRIxPTR, tickTarget);
-    return false;
-  }
-  if (!matchesEntry(tickTarget, kTickEntry, sizeof(kTickEntry))) {
-    LOGE("LocalPlayer::tick slot %zu at 0x%" PRIxPTR
-         " did not match the verified 1.21.80 profile",
-         kTickVtableSlot, tickTarget);
-    return false;
-  }
-  if (tickTarget < kTickRva) {
-    LOGE("LocalPlayer::tick address 0x%" PRIxPTR " is below its RVA", tickTarget);
-    return false;
-  }
-  const uintptr_t base = tickTarget - kTickRva;
-
+  // Image base anchor: LocalPlayer::handleActorEvent is not hooked by any
+  // module, so its entry bytes stay pristine. LocalPlayer::tick is also the
+  // Auto Clicker's driver (a GlossHook chain hook rewrites the function entry,
+  // never the vtable slot), so tick is verified through the vtable data
+  // instead: slot 25 must resolve to base + kTickRva.
   const uintptr_t eventTarget = pl::memory::resolveVtableFunction(
       kLocalPlayerTypeName, kActorEventVtableSlot, "libminecraftpe.so");
   if (eventTarget == 0 || !isExecutable(reinterpret_cast<const void *>(eventTarget))) {
@@ -2526,10 +2507,21 @@ bool installHooks() {
     return false;
   }
   if (!matchesEntry(eventTarget, kActorEventEntry, sizeof(kActorEventEntry)) ||
-      eventTarget < kActorEventRva || eventTarget - kActorEventRva != base) {
+      eventTarget < kActorEventRva) {
     LOGE("LocalPlayer::handleActorEvent slot %zu at 0x%" PRIxPTR
          " did not match the verified 1.21.80 profile",
          kActorEventVtableSlot, eventTarget);
+    return false;
+  }
+  const uintptr_t base = eventTarget - kActorEventRva;
+
+  const uintptr_t tickTarget = pl::memory::resolveVtableFunction(
+      kLocalPlayerTypeName, kTickVtableSlot, "libminecraftpe.so");
+  if (tickTarget == 0 || !isExecutable(reinterpret_cast<const void *>(tickTarget)) ||
+      tickTarget != base + kTickRva) {
+    LOGE("LocalPlayer::tick slot %zu at 0x%" PRIxPTR
+         " did not match the verified 1.21.80 profile",
+         kTickVtableSlot, tickTarget);
     return false;
   }
 
