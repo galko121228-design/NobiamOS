@@ -5,7 +5,7 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: v9.4 (hidden screen: the UI raise 0xac9dc8c is swallowed while the mod itself opens the inventory) WRITTEN, WAITING FOR CI + IN-GAME TEST
+## Status: v9.5 (truly hidden open: the whole inventory ContainerOpen event 0x6751a7c is swallowed — no controller, no model, no screen) WRITTEN, WAITING FOR CI + IN-GAME TEST
 - [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
       0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
 - [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
@@ -256,9 +256,46 @@
         модели (в худшем случае экран мелькнёт — как в v9.3, не ошибка);
       * лог: «container screen raise suppressed (inventory model 0x…): the inventory stays
         hidden»; в open-логе добавлено «screen hidden».
-- [ ] CI для v9.4 + тест в игре: перенос работает как в v9.3, но экран инвентаря НЕ
-      мелькает; в логе есть «container screen raise suppressed»; пользовательский инвентарь
-      открывается как обычно (не подавляется), чужой сундук открывается как обычно.
+- [x] v9.4 протестирован в игре (CI success, run 51564406246): подавление сработало
+      (в логе обеих попыток `container screen raise suppressed (inventory model …)`,
+      Place result=0, тотем в руке, close) — но экран ПО-ПРЕЖНЕМУ МЕЛЬКАЛ. Вывод §23
+      опровергнут: `0xac9dc8c` — нотифай слушателям, а не показ (см. EVIDENCE §24).
+- [x] Найден настоящий источник экрана (EVIDENCE §24): обработчик ContainerOpenPacket
+      (лямбда `0x6751a7c` главного потока, инвентарная ветка type 0xff → CI vt[0x638])
+      создаёт CraftingScreenController, а модель создаётся ВНУТРИ его ctor — отделить
+      модель от экрана нельзя. Протокольный анализ: запрос Place не содержит windowId
+      (только enum-контейнеры), модель — лишь клиентский сигнал готовности; v9.2 доказал,
+      что без экрана/модели запрос доходит до сервера (result=50 был ошибкой сервера —
+      InteractPacket тогда не слался). Close `0x65424ec` без модели НЕ шлёт пакет —
+      нужен свой close (ctor пакета `0x8ebcd84(this, wid, 0xf7, 0)` + диспетчер
+      `[player+0x788]->vt[0x18]`).
+- [x] v9.5 написан:
+      * хук containerOpenHook на `0x6751a7c` (entry-байты сверены, fail closed): при
+        взведённом g_hiddenOpen проглатывает ТОЛЬКО инвентарное событие (type 0xff +
+        accept-байт +0x70 != 0), запоминает windowId (+0x34) и поднимает g_serverOpenSeq
+        — сигнал готовности вместо модели; чужой windowType и reject-события проходят
+        насквозь; флаг one-shot (гаснет на любом событии);
+      * Opening (hidden): ждёт seq-бамп; чужая модель → abandon (экран не трогаем);
+        таймаут → disarm + retry;
+      * ContainerWait (hidden): без проверок модели (её нет by design), settle 3 тика,
+        чужая модель → abandon; NothingToDo/None/timeout/Failed → sendHiddenClose;
+      * AwaitingResponse (hidden): OK → applyMirror + refreshVisibleHand каждый тик
+        отсчёта kCloseDelayTicks (гейтовый блок тика без экрана не работает — ручной
+        drain 0xaaf80dc основной путь, как в v9.2); финал — sendHiddenClose вместо
+        ванильного close; ERROR → ЛИПКИЙ g_hiddenFallback (все последующие попытки —
+        видимый путь v9.4) + sendHiddenClose + failAttempt;
+      * sendHiddenClose: g_drain (sendPending) → стековый ContainerClosePacket через
+        0x8ebcd84(wid, 0xf7, 0) → dispatch слушателем [player+0x788] vt[0x18] (тот же
+        валидируемый слот, что в refreshVisibleHand);
+      * disable посреди скрытой попытки шлёт скрытый close (серверный контейнер не
+        утекает); resetTransientState чистит все скрытые флаги;
+      * баннер «AutoTotem v9.5 hooked … openSwallow=0x6751a7c closePacket=0x8ebcd84».
+- [ ] CI для v9.5 + тест в игре: тотем ставится в offhand БЕЗ мелькания экрана; в логе:
+      `open (hidden): sending InteractPacket action 6` → `hidden open: swallowed the
+      inventory ContainerOpen event (windowId=0x…)` → `hidden inventory opened` →
+      `hidden inventory ready … sending the Place request without a screen` → `OK
+      (hidden)` → `hidden container closed … ContainerClosePacket sent`. Свои ручные
+      инвентарь/сундук открываются как обычно (события проходят насквозь).
 - [ ] Автокликер (ветка `autoclicker` от `autototem-rebuild`)
 
 ## Implementation summary
@@ -301,15 +338,20 @@
       we opened» (t=) → зеркальные записи; heartbeat 1 Гц «tick alive: screenGates=%d%d».
 
 ## Next
-1. Закоммитить v9.4, запушить `autototem-rebuild`, дождаться Android CI.
+1. Закоммитить v9.5, запушить `autototem-rebuild`, дождаться Android CI.
 2. Пользователь: включить мод, тотемы в инвентаре/хотбаре, offhand пуст; дать сработать.
-   Ожидаем: перенос как в v9.3 (тотем в левой руке), но экран инвентаря НЕ мелькает; в
-   логе: `open: sending InteractPacket action 6 (... screen hidden)` → `container screen
-   raise suppressed (inventory model 0x…)` → `inventory ready` → `Place` → `OK` → `closed
-   the inventory screen we opened`. Проверить также: свой ручной инвентарь открывается и
-   НЕ гасится модом (raise не подавляется — флаг не взведён); чужой сундук открывается
-   как обычно; disable посреди переноса не оставляет подавление.
-3. Если экран всё же мелькает или raise не подавился — прислать лог (есть ли строка
-   `container screen raise suppressed`, порядок строк).
-4. Затем ветка `autoclicker` от `autototem-rebuild` (CPS 1..20 с разгоном, атака тем же
+   Ожидаем: тотем в левой руке, экран НЕ мелькает ВООБЩЕ; в логе: `open (hidden):
+   sending InteractPacket action 6` → `hidden open: swallowed the inventory
+   ContainerOpen event (windowId=0x…)` → `hidden inventory opened … no screen was up` →
+   `hidden inventory ready … sending the Place request without a screen` → `Response …
+   OK (hidden)` → `hidden container closed (windowId=0x…): ContainerClosePacket sent`.
+   Проверить также: свой ручной инвентарь открывается нормально (пока мод не качает
+   тотем), чужой сундук открывается нормально, disable посреди переноса не оставляет
+   открытого серверного контейнера.
+3. Если сервер отверг скрытый Place (ERROR): в логе будет «the server rejected the
+   hidden transfer; the visible path is used from now on» — все следующие попытки идут
+   видимым путём v9.4 (мелькание, но работает). Прислать лог полностью.
+4. Если экран всё же мелькает или seq-бампа нет (таймаут «the server did not confirm
+   the hidden open») — прислать лог (порядок строк, есть ли swallow).
+5. Затем ветка `autoclicker` от `autototem-rebuild` (CPS 1..20 с разгоном, атака тем же
    путём, что и кнопка — образец attackhook.cpp slot 112 swing).

@@ -61,6 +61,25 @@
 //   (the packets are the same; ContainerClosePacket is sent by the close routine regardless
 //   of the UI). The close path calls 0xac9dc8c with a null model (passes through) and a
 //   foreign container that races the window still gets its screen shown.
+//   IN-GAME TEST: the raise was swallowed but the screen STILL flashed - 0xac9dc8c turned
+//   out to be a listener NOTIFY, not the screen raise itself.
+// v9.5 truly hidden open: the visible inventory screen is raised by the ContainerOpenPacket
+//   main-thread handler 0x6751a7c (lambda of LegacyClientNetworkHandler::handle): its
+//   player-inventory branch (windowType byte 0xff at functor+0x35) calls
+//   ClientInstance vt[0x638] (0x5f1dd4c), which synchronously creates CraftingScreenController
+//   (ctor 0x5924ba0) - and its ctor creates AND installs the model (0x592508c ->
+//   0x59578f8 -> 0xabfe054 -> 0xac8bf1c). So the model and the screen are inseparable, but
+//   the model is only the mod's readiness signal - the server never sees it. The server only
+//   needs its own container open (the InteractPacket action 6 round trip). v9.5 therefore
+//   hooks 0x6751a7c: while the mod is opening the inventory it swallows the whole
+//   windowType==0xff event (no controller, no model, no screen), records the event as the
+//   readiness signal (g_serverOpenedSeq), waits for it + the settle, sends the Place (the
+//   send path never touches the model - v9.2 proved requests go out with no screen at all;
+//   the 50 back then was the "without opening anything" branch: no InteractPacket ever went
+//   out, so the SERVER had no open container) and closes through 0x65424ec, which sends
+//   ContainerClosePacket with an empty model pair just fine. A non-0xff window (chest,
+//   horse, ...) always passes through. If the server ever rejects the hidden Place, the
+//   sticky g_hiddenFallback switches the mod back to the visible v9.4 path.
 // v9 port of the working v5 mechanics: the request is only QUEUED in sendRequest - the
 //   game's own tick drains the queue (sendPending 0xaaf80dc at 0x65416bc, behind the
 //   screen gates, which stay 1; v9.2 log), which is the exact mechanism that made the
@@ -381,6 +400,41 @@ constexpr uint8_t kShowScreenEntry[] = {
     0xfd, 0x03, 0x00, 0x91, 0xf6, 0x57, 0x02, 0xa9,
     0xf4, 0x4f, 0x03, 0xa9, 0xff, 0x03, 0x09, 0xd1,
 };
+// v9.5: the main-thread body of the ContainerOpenPacket handler (lambda $_32 of
+// LegacyClientNetworkHandler::handle(NetworkIdentifier, ContainerOpenPacket), invoked via
+// the std::function vtable 0xe638a48). The functor data: +0x34 = windowId byte,
+// +0x35 = windowType byte, +0x50 = player, +0x68 = sender. The player-inventory event is
+// windowType 0xff (same byte the installed model carries as its type); every other
+// window type belongs to a foreign container and must pass through untouched.
+constexpr uintptr_t kContainerOpenHandlerRva = 0x6751a7c;
+constexpr uint8_t kContainerOpenHandlerEntry[] = {
+    0xfd, 0x7b, 0xbb, 0xa9, 0xfc, 0x0b, 0x00, 0xf9,
+    0xfd, 0x03, 0x00, 0x91, 0xf8, 0x5f, 0x02, 0xa9,
+    0xf6, 0x57, 0x03, 0xa9, 0xf4, 0x4f, 0x04, 0xa9,
+};
+constexpr uint8_t kInventoryWindowType = 0xff;         // ContainerOpenPacket windowType
+// Offsets inside that handler functor (proven by the handler's own code: the post-raise
+// fix-up calls model->vt[0x18]([functor+0x34]) after comparing the model type with
+// [functor+0x35], so +0x34 is the windowId the server assigned and +0x35 the windowType;
+// [functor+0x70]==0 makes the handler answer with ContainerClosePacket(-1) instead of
+// raising a screen, so such an event is never swallowed).
+constexpr size_t kOpenWindowIdOffset = 0x34;
+constexpr size_t kOpenWindowTypeOffset = 0x35;
+constexpr size_t kOpenWindowAcceptOffset = 0x70;
+// ContainerClosePacket ctor 0x8ebcd84(this, containerId, containerType, serverInitiated):
+// a plain stack object (Packet vptr 0xe795110; cid byte +0x2c, type byte +0x2d, flag +0x2e).
+// This is the exact call the vanilla close 0x65424ec makes with (windowId, 0xf7, 0); 0xf7 =
+// ContainerType::NONE. Entry: adrp x8,0x23ab000; strh wzr,[x0,#0x10]; stp xzr,xzr,[x0,#0x18];
+// str wzr,[x0,#0x28]; ldr d0,[x8,#0x370]
+constexpr uintptr_t kClosePacketCtorRva = 0x8ebcd84;
+constexpr uint8_t kClosePacketCtorEntry[] = {
+    0x68, 0xa7, 0xfc, 0xf0, 0x1f, 0x20, 0x00, 0x79,
+    0x1f, 0xfc, 0x01, 0xa9, 0x1f, 0x28, 0x00, 0xb9,
+    0x00, 0xb9, 0x41, 0xfd, 0xc8, 0xc6, 0x02, 0xb0,
+    0x08, 0x41, 0x04, 0x91, 0x01, 0xb0, 0x00, 0x39,
+};
+constexpr size_t kClosePacketSize = 0x40;  // ctor writes up to +0x2e; padded generously
+constexpr uint8_t kContainerTypeNone = 0xf7;  // ContainerType::NONE (as the vanilla close sends)
 constexpr uintptr_t kCiGetLocalPlayerRva = 0x5f0f440; // ClientInstance vt +0x108
 constexpr uintptr_t kCiSenderGetterRva = 0x5f2a594;   // ClientInstance vt +0xa48
 
@@ -597,6 +651,15 @@ ScreenGateFn g_screenGate2 = nullptr;
 OpenInventoryFn g_openInventory = nullptr;
 CloseInventoryFn g_closeInventory = nullptr;
 ShowScreenFn g_showScreenOrig = nullptr;   // trampoline behind the container screen hook
+// v9.5 hidden open: g_containerOpenOrig is the trampoline behind the ContainerOpen event
+// hook (0x6751a7c); g_closePacketCtor builds a stack ContainerClosePacket for the hidden
+// close (the vanilla close cannot be used there - it reads the windowId from the container
+// model, which the hidden open never installs).
+using ContainerOpenHandlerFn = void (*)(void *self, void *blockSource);
+using ClosePacketCtorFn = void (*)(void *self, uint8_t windowId, uint8_t type,
+                                   uint8_t serverInitiated);
+ContainerOpenHandlerFn g_containerOpenOrig = nullptr;
+ClosePacketCtorFn g_closePacketCtor = nullptr;
 // v9.4: armed by the tick hook right before g_openInventory and disarmed once the
 // inventory model appears (Opening hands over to ContainerWait), on any other exit from
 // Opening, or on a disable/reset. While armed, showScreenHook swallows the UI raise for
@@ -604,6 +667,29 @@ ShowScreenFn g_showScreenOrig = nullptr;   // trampoline behind the container sc
 // the arm/disarm happens on the tick thread (they are usually the same, but the flag is
 // cheap).
 std::atomic<bool> g_suppressInventoryUi{false};
+// v9.5 hidden open (all consumed on the game thread; the hook runs there too - the
+// ContainerOpen event is dispatched to the main thread by the network handler, which is
+// why plain variables are safe behind the atomics below):
+//   g_hiddenOpen     - armed right before the mod's own InteractPacket; while armed the
+//                     hook swallows exactly one player-inventory ContainerOpen event
+//                     (no screen, no model) and records it; disarmed by the hook on ANY
+//                     ContainerOpen event it sees, by the Opening timeout and by a reset
+//   g_serverOpenSeq  - bumped by the hook for every swallowed event (the readiness
+//                     signal: the server opened its container)
+//   g_hiddenOpenSeen - the sequence the tick last consumed
+//   g_hiddenWindowId - the windowId of the swallowed event (for the close packet)
+//   g_hiddenMode     - the current attempt runs without a screen
+//   g_hiddenOpened   - the swallow happened: the server's container is open and must be
+//                     closed again
+//   g_hiddenFallback- sticky: the server rejected a hidden request, so every later
+//                     attempt uses the visible v9.4 path (a flash, but proven)
+std::atomic<bool> g_hiddenOpen{false};
+std::atomic<uint32_t> g_serverOpenSeq{0};
+uint32_t g_hiddenOpenSeen = 0;
+uint8_t g_hiddenWindowId = 0;
+bool g_hiddenMode = false;
+bool g_hiddenOpened = false;
+bool g_hiddenFallback = false;
 uintptr_t g_base = 0;                  // image base of libminecraftpe.so (tickTarget - kTickRva)
 const void *g_emptyItem = nullptr;     // ItemStack::EMPTY_ITEM, constructed by static init
 uintptr_t g_itemStackVtable = 0;      // the vtable pointer of a constructed ItemStack
@@ -634,22 +720,31 @@ bool g_selectedTotemSeen = false;         // selected slot held a totem during t
 //                      wait without touching it and never send into it
 //   Opening          - the open packet was sent by the mod; wait (until the step deadline)
 //                      for the inventory model to appear at [player+0x568] (~70 ms). A
-//                      foreign model instead is left alone; a timeout closes our screen
-//   ContainerWait    - the inventory model is up; settle kContainerSettleTicks, re-plan
-//                      and send the Place request (a Busy send is retried until the step
-//                      deadline), then wait for the response. The request is only QUEUED
-//                      here: the game's own tick drains the queue (sendPending 0xaaf80dc
-//                      at 0x65416bc) while a screen is open - the v5 mechanism; a manual
-//                      drain is only a fallback after kDrainGraceTicks ticks
+//                      foreign model instead is left alone; a timeout closes our screen.
+//                      v9.5 hidden mode (default): the hook on 0x6751a7c swallows the
+//                      player-inventory ContainerOpen event, so NO screen and NO model
+//                      ever appear; the readiness signal is the hook's g_serverOpenSeq
+//                      bump (~11 ms) and the windowId it recorded
+//   ContainerWait    - the inventory is up; settle kContainerSettleTicks, re-plan and send
+//                      the Place request (a Busy send is retried until the step deadline),
+//                      then wait for the response. The request is only QUEUED here: the
+//                      game's own tick drains the queue (sendPending 0xaaf80dc at
+//                      0x65416bc) while a screen is open - the v5 mechanism; in hidden
+//                      mode there is no screen, so the manual drain (v6 fallback,
+//                      kDrainGraceTicks) is the primary path (proven headless by the v9.2
+//                      round trip, where the server answered a model-less request)
 //   AwaitingResponse - Place request in flight; wait for handleItemStackResponse. On OK:
-//                      mirror, then keep the screen open kCloseDelayTicks more ticks so
-//                      the gated tick refreshes the visible hand itself, and only then
-//                      close the screen the mod raised (kStepTimeoutMs per step)
+//                      mirror, then keep the container open kCloseDelayTicks more ticks
+//                      (refreshVisibleHand updates the hand itself), then close it (the
+//                      hidden mode sends ContainerClosePacket itself: the vanilla close
+//                      needs a model). A server ERROR in hidden mode makes g_hiddenFallback
+//                      sticky: every later attempt uses the visible path again
 // Only a screen raised by the mod itself (g_weOpenedScreen; the inventory model recorded
 // in g_ownedManager) is ever closed by the mod (LocalPlayer vt[0x700] = 0x65424ec). A
-// user-opened screen is never opened or closed. The request is only sent while the
-// inventory model is installed at [player+0x568]: v9.2 proved a Place sent without an
-// open screen is rejected with result=50 (FailedToValidateDstSlot).
+// user-opened screen is never opened or closed. Visible mode sends the request only
+// while the inventory model is installed at [player+0x568]; hidden mode sends it after
+// the swallowed ContainerOpen event proved the SERVER opened the container (the v9.2
+// result=50 was the no-InteractPacket case: the server had no open container at all).
 enum class RefillPhase : uint8_t {
   Scan = 0,
   Opening = 1,
@@ -942,6 +1037,11 @@ void resetTransientState() {
   g_containerTicks = 0;
   g_attemptActivation = false;
   g_suppressInventoryUi.store(false, std::memory_order_release);
+  g_hiddenOpen.store(false, std::memory_order_release);
+  g_hiddenMode = false;
+  g_hiddenOpened = false;
+  g_hiddenOpenSeen = g_serverOpenSeq.load(std::memory_order_acquire);
+  g_hiddenWindowId = 0;
 }
 
 SendOutcome sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
@@ -1397,6 +1497,96 @@ void showScreenHook(void *controller, void *const *model) {
   }
 }
 
+// v9.5 hidden open: the swallow point. While g_hiddenOpen is armed, the main-thread
+// ContainerOpen handler 0x6751a7c is not allowed to run for the player-inventory event:
+// calling CI->vt[0x638] synchronously creates the CraftingScreenController (ctor
+// 0x5924ba0), and the controller ctor creates AND installs the container model - so the
+// model cannot be kept without the screen. The model is only the client's readiness
+// signal though; the server never sees it (proof: v9.2 sent requests with no screen at
+// all and the server answered result=50 - a server-side validation error, so the request
+// path itself works model-less; the 50 came from the SERVER having no open container
+// because no InteractPacket had been sent). With the swallow the server keeps its open
+// container, the windowId (+0x34) is recorded for the close packet, and the tick treats
+// g_serverOpenSeq as the readiness signal instead of the model. Every other event passes
+// through untouched: a non-inventory windowType is a foreign container (chest, horse...)
+// and an event with the accept byte (+0x70) clear is the handler's own reject path,
+// which only answers with ContainerClosePacket(-1) and raises no screen either.
+void containerOpenHook(void *self, void *blockSource) {
+  if (self != nullptr && g_hiddenOpen.load(std::memory_order_acquire)) {
+    const uint8_t windowType = load<uint8_t>(self, kOpenWindowTypeOffset);
+    const bool accept = load<uint8_t>(self, kOpenWindowAcceptOffset) != 0;
+    if (windowType == kInventoryWindowType && accept) {
+      g_hiddenWindowId = load<uint8_t>(self, kOpenWindowIdOffset);
+      g_hiddenOpen.store(false, std::memory_order_release);
+      g_serverOpenSeq.fetch_add(1, std::memory_order_release);
+      LOGI("t=%llu hidden open: swallowed the inventory ContainerOpen event"
+           " (windowId=0x%02x) - no screen, no model",
+           (unsigned long long)nowMs(), g_hiddenWindowId);
+      return;
+    }
+    // A foreign container raced our open: pass its event through (its screen must show)
+    // and disarm, so the event cannot be eaten after the attempt is over.
+    LOGI("t=%llu hidden open: ContainerOpen event type=0x%02x accept=%d is not the player"
+         " inventory - passing it through",
+         (unsigned long long)nowMs(), windowType, accept ? 1 : 0);
+    g_hiddenOpen.store(false, std::memory_order_release);
+  }
+  if (g_containerOpenOrig != nullptr) {
+    g_containerOpenOrig(self, blockSource);
+  }
+}
+
+// v9.5 hidden close. The vanilla close 0x65424ec reads the windowId from the container
+// model and sends NOTHING when the model is missing - which is exactly the hidden-open
+// situation. This replicates the send it performs when the model exists, one to one:
+// sendPending (0xaaf80dc = g_drain), the stack ContainerClosePacket ctor 0x8ebcd84 with
+// (windowId, ContainerType::NONE, serverInitiated=0), and dispatch through the player's
+// event listener [player+0x788] vt[0x18] - the same validated dispatch slot
+// refreshVisibleHand uses for the container-changed notification.
+bool sendHiddenClose(void *self, uint8_t windowId, uint64_t now, const char *why) {
+  if (g_closePacketCtor == nullptr) {
+    LOGE("t=%llu hidden close skipped: the close packet ctor is not installed (%s)",
+         (unsigned long long)now, why);
+    return false;
+  }
+  void *listener = load<void *>(self, kPlayerEventListener);
+  const uintptr_t listenerVtable = heapVtableOf(listener);
+  if (listenerVtable == 0) {
+    LOGE("t=%llu hidden close skipped: the player event listener is missing (%s)",
+         (unsigned long long)now, why);
+    return false;
+  }
+  const EventDispatchFn dispatch =
+      load<EventDispatchFn>(reinterpret_cast<const void *>(listenerVtable),
+                            kEventListenerDispatchSlot);
+  if (dispatch == nullptr || !isExecutable(reinterpret_cast<const void *>(dispatch))) {
+    LOGE("t=%llu hidden close skipped: the listener dispatch slot is invalid (%s)",
+         (unsigned long long)now, why);
+    return false;
+  }
+  const uintptr_t mgr = load<uintptr_t>(self, kPlayerItemStackNetManager);
+  if (mgr != 0 && g_drain != nullptr) {
+    g_drain(reinterpret_cast<void *>(mgr));  // sendPending first, exactly like 0x65424ec
+  }
+  alignas(16) uint8_t packet[kClosePacketSize];
+  g_closePacketCtor(packet, windowId, kContainerTypeNone, 0);
+  dispatch(listener, packet);
+  LOGI("t=%llu hidden container closed (windowId=0x%02x, %s): ContainerClosePacket sent",
+       (unsigned long long)now, windowId, why);
+  return true;
+}
+
+// Game-thread only: ends the hidden attempt bookkeeping (the caller sends the close
+// packet first when the server's container is known to be open, and disarms the hook
+// when an event may still be in flight).
+void clearHiddenOpen(bool disarm) {
+  if (disarm) g_hiddenOpen.store(false, std::memory_order_release);
+  g_hiddenMode = false;
+  g_hiddenOpened = false;
+  g_hiddenOpenSeen = g_serverOpenSeq.load(std::memory_order_acquire);
+  g_hiddenWindowId = 0;
+}
+
 // Validates the ClientInstance pointer from [player+0xc40] against the two vtable slots the
 // inventory key handler dereferences first (getLocalPlayer +0x108, sender +0xa48).
 // CI is a heap object, so it is validated through its vtable (see heapVtableOf).
@@ -1507,11 +1697,17 @@ void tickHook(void *self) {
     if (g_weOpenedScreen || g_ownedManager != 0) {
       closeOwnedInventory(self, nowMs(), "the module was disabled");
     }
+    // v9.5: a hidden attempt leaves no screen to close, but the server's container is
+    // still open when the swallow already happened - close it so nothing leaks.
+    if (g_hiddenMode && g_hiddenOpened) {
+      sendHiddenClose(self, g_hiddenWindowId, nowMs(), "the module was disabled");
+    }
     if (g_inFlightId.load(std::memory_order_relaxed) != 0 ||
         g_activationUntilMs.load(std::memory_order_relaxed) != 0 ||
         g_nextAllowedMs != 0 || g_retryCount != 0 || g_lastLoggedState != -1 ||
         g_phase != RefillPhase::Scan || g_ownedManager != 0 || g_weOpenedScreen ||
-        g_attemptActivation || g_suppressInventoryUi.load(std::memory_order_relaxed)) {
+        g_attemptActivation || g_suppressInventoryUi.load(std::memory_order_relaxed) ||
+        g_hiddenMode || g_hiddenOpened || g_hiddenOpen.load(std::memory_order_relaxed)) {
       resetTransientState();
     }
     // Calibration rings: drop whatever was recorded while the module is off so the next
@@ -1631,6 +1827,55 @@ void tickHook(void *self) {
 
   // 3) v8 state machine: open the inventory, settle, send, close.
   if (g_phase == RefillPhase::Opening) {
+    // v9.5 hidden mode: there is no model and no screen; the readiness signal is the hook's
+    // g_serverOpenSeq bump (the swallowed Container-open event). Any container model that
+    // appears anyway is a screen the user (or a race) opened: leave it alone and abandon.
+    if (g_hiddenMode) {
+      const uintptr_t raced = containerManagerOf(self);
+      if (raced != 0) {
+        LOGI("t=%llu container model 0x%" PRIxPTR " (vtable=base+0x%lx, cid=0x%02x,"
+             " type=0x%02x) appeared during the hidden open - it is not ours; leaving it"
+             " alone",
+             (unsigned long long)now, raced,
+             static_cast<unsigned long>(modelVtableRel(raced)), containerIdOf(raced),
+             containerTypeOf(raced));
+        clearHiddenOpen(true);  // disarm: a still in-flight event must pass through
+        g_containerTicks = 0;
+        g_stepDeadlineMs = 0;
+        g_phase = RefillPhase::Scan;
+        failAttempt(now, "a foreign screen appeared during the hidden open");
+        return;
+      }
+      const uint32_t openedSeq = g_serverOpenSeq.load(std::memory_order_acquire);
+      if (openedSeq != g_hiddenOpenSeen) {
+        // The hook swallowed the inventory ContainerOpen event: the container is open
+        // on the server, and the windowId it recorded is the id the close packet needs.
+        const int waitTicks = g_containerTicks;
+        g_hiddenOpenSeen = openedSeq;
+        g_hiddenOpened = true;
+        g_containerTicks = 0;
+        g_stepDeadlineMs = now + kStepTimeoutMs;
+        g_phase = RefillPhase::ContainerWait;
+        LOGI("t=%llu hidden inventory opened: the server confirmed the container after %d"
+             " ticks (windowId=0x%02x); no screen was up",
+             (unsigned long long)now, waitTicks, g_hiddenWindowId);
+        setStateAndLog(kStateSettling, "The hidden inventory is open; settling");
+        return;
+      }
+      if (now > g_stepDeadlineMs) {
+        LOGE("t=%llu the server did not confirm the hidden open within %llu ms",
+             (unsigned long long)now, (unsigned long long)kStepTimeoutMs);
+        clearHiddenOpen(true);  // disarm: a late event must pass through
+        g_containerTicks = 0;
+        g_stepDeadlineMs = 0;
+        g_phase = RefillPhase::Scan;
+        failAttempt(now, "the server did not confirm the hidden open");
+        return;
+      }
+      ++g_containerTicks;
+      setStateAndLog(kStateOpening, "Waiting for the server to open the hidden inventory");
+      return;
+    }
     // InteractPacket(action=6) was sent through the inventory key handler. The player
     // inventory screen installs CraftingContainerManagerModel (vptr base+0xe895350, type
     // 0xff, dynamic cid) at [player+0x568] ~70 ms later (v9.2 test log). Wait for that
@@ -1686,6 +1931,96 @@ void tickHook(void *self) {
   }
 
   if (g_phase == RefillPhase::ContainerWait) {
+    // v9.5 hidden mode: no model ever exists, so the visible bookkeeping below does not
+    // apply. Any model that appears is a screen someone else opened (the user pressed E
+    // into our window, a mount/chest race): leave it alone and abandon - the retry in
+    // Scan will find the user's screen and use it without closing it.
+    if (g_hiddenMode) {
+      const uintptr_t raced = containerManagerOf(self);
+      if (raced != 0) {
+        LOGI("t=%llu container model 0x%" PRIxPTR " (vtable=base+0x%lx, cid=0x%02x,"
+             " type=0x%02x) appeared while the hidden inventory was open - not ours;"
+             " leaving it alone",
+             (unsigned long long)now, raced,
+             static_cast<unsigned long>(modelVtableRel(raced)), containerIdOf(raced),
+             containerTypeOf(raced));
+        clearHiddenOpen(true);
+        g_containerTicks = 0;
+        g_stepDeadlineMs = 0;
+        g_phase = RefillPhase::Scan;
+        failAttempt(now, "a foreign screen appeared during the hidden transfer");
+        return;
+      }
+      if (now > g_stepDeadlineMs) {
+        LOGE("t=%llu the hidden inventory was not usable within %llu ms",
+             (unsigned long long)now, (unsigned long long)kStepTimeoutMs);
+        sendHiddenClose(self, g_hiddenWindowId, now, "the hidden container wait timed out");
+        clearHiddenOpen(false);
+        g_containerTicks = 0;
+        g_stepDeadlineMs = 0;
+        g_phase = RefillPhase::Scan;
+        failAttempt(now, "the hidden inventory was not usable");
+        return;
+      }
+      if (g_containerTicks < kContainerSettleTicks) {
+        ++g_containerTicks;
+        setStateAndLog(kStateSettling, "Waiting for the hidden inventory to settle");
+        return;
+      }
+      if (now < g_nextAllowedMs) {
+        setStateAndLog(8, "Cooldown between requests");
+        return;
+      }
+
+      autototem::Plan plan{};
+      uintptr_t begin = 0;
+      const void *offhand = nullptr;
+      uintptr_t playerInv = 0;
+      const PlanStatus status =
+          buildPlan(self, now, activation, &plan, &begin, &offhand, &playerInv);
+      if (status == PlanStatus::Unavailable) return;  // transient: retried next tick
+      if (status == PlanStatus::NothingToDo) {
+        setStateAndLog(0, "Idle: the offhand already holds a totem");
+        sendHiddenClose(self, g_hiddenWindowId, now, "the offhand is refilled");
+        clearHiddenOpen(false);
+        g_phase = RefillPhase::Scan;
+        succeed(now);
+        return;
+      }
+      if (plan.decision == autototem::Decision::Wait) {
+        setStateAndLog(1, plan.reason);
+        return;  // re-planned next tick, bounded by the step deadline
+      }
+      if (plan.decision == autototem::Decision::None) {
+        setStateAndLog(0, plan.reason);
+        sendHiddenClose(self, g_hiddenWindowId, now, "nothing left to move");
+        clearHiddenOpen(false);
+        g_phase = RefillPhase::Scan;
+        succeed(now);
+        return;
+      }
+
+      LOGI("t=%llu hidden inventory ready (windowId=0x%02x, settleTicks=%d): sending the"
+           " Place request without a screen",
+           (unsigned long long)now, g_hiddenWindowId, g_containerTicks);
+      const SendOutcome outcome = sendRequest(self, now, plan, begin, offhand, playerInv);
+      if (outcome == SendOutcome::Sent) {
+        g_phase = RefillPhase::AwaitingResponse;
+        g_stepDeadlineMs = now + kStepTimeoutMs;
+        return;
+      }
+      if (outcome == SendOutcome::Busy) {
+        // The manager is not ready to send yet (flag +8 / queue): retry until the deadline.
+        g_nextAllowedMs = now + kRetryDelayMs;
+        return;
+      }
+      // Failed: sendRequest already counted the attempt (failAttempt). Close the hidden
+      // container so the retry starts clean; it reopens on its own.
+      sendHiddenClose(self, g_hiddenWindowId, now, "the place request could not be built");
+      clearHiddenOpen(false);
+      g_phase = RefillPhase::Scan;
+      return;
+    }
     // The inventory screen is up: its model is CraftingContainerManagerModel (vptr
     // base+0xe895350, type 0xff). Settle kContainerSettleTicks, re-plan, then send the
     // Place request. A Busy send is retried until the step deadline. A different model
@@ -1791,6 +2126,91 @@ void tickHook(void *self) {
     if (inFlight == 0) {
       // Defensive: the request id was cleared outside this phase.
       g_phase = RefillPhase::Scan;
+      return;
+    }
+    // v9.5 hidden mode: no model exists, by design. A model that appears now is a screen
+    // the user opened (their own window id); the request is already on the wire, so it is
+    // only logged - the finish below closes OUR window id and never touches the screen.
+    if (g_hiddenMode) {
+      const uintptr_t raced = containerManagerOf(self);
+      if (raced != 0) {
+        LOGI("t=%llu container model 0x%" PRIxPTR " (vtable=base+0x%lx, cid=0x%02x,"
+             " type=0x%02x) appeared while the hidden request was in flight - leaving it"
+             " alone; our close targets windowId=0x%02x only",
+             (unsigned long long)now, raced,
+             static_cast<unsigned long>(modelVtableRel(raced)), containerIdOf(raced),
+             containerTypeOf(raced), g_hiddenWindowId);
+      }
+      if (haveResponse) {
+        if (responseResult == 0) {
+          LOGI("t=%llu Response for request #%d: OK (hidden)", (unsigned long long)now,
+               responseId);
+          applyMirror(self);
+          // No screen means no gated tick block: refreshVisibleHand does the hand update
+          // on the countdown ticks below (proven standalone by the v9.1/v9.2 tests).
+          g_closeTicks = kCloseDelayTicks;
+          g_stepDeadlineMs = now + kStepTimeoutMs;
+          return;
+        }
+        LOGE("t=%llu Response for request #%d: ERROR result=%d (hidden)",
+             (unsigned long long)now, responseId, responseResult);
+        // Sticky fallback: the server did not accept the screen-less request, so every
+        // later attempt uses the proven visible path (v9.4) again.
+        g_hiddenFallback = true;
+        LOGE("t=%llu the server rejected the hidden transfer; the visible path is used"
+             " from now on",
+             (unsigned long long)now);
+        sendHiddenClose(self, g_hiddenWindowId, now, "the server rejected the hidden request");
+        clearHiddenOpen(false);
+        failAttempt(now, "the server rejected the hidden request");
+        g_phase = RefillPhase::Scan;
+        return;
+      }
+      if (g_closeTicks > 0) {
+        // Same hand-off as the visible path, but without a screen the refresh is all
+        // ours: applyMirror already ran, refreshVisibleHand keeps the rendered hand in
+        // sync until the close.
+        refreshVisibleHand(self);
+        g_closeTicks--;
+        if (g_closeTicks == 0) {
+          sendHiddenClose(self, g_hiddenWindowId, now, "the transfer is complete");
+          clearHiddenOpen(false);
+          succeed(now);
+          g_phase = RefillPhase::Scan;
+        } else {
+          setStateAndLog(kStateHandoff, "Transfer accepted; updating the hand");
+        }
+        return;
+      }
+      // No screen is open, so the game's own tick never drains the outgoing queue: the
+      // manual drain (v6 fallback) is the primary path in hidden mode. Headless send was
+      // proven by the v9.2 round trip (the server answered a model-less request).
+      const uintptr_t pendingMgr = load<uintptr_t>(self, kPlayerItemStackNetManager);
+      if (pendingMgr != 0 &&
+          load<uintptr_t>(reinterpret_cast<const void *>(pendingMgr), kMgrQueue) != 0) {
+        g_drainWaitTicks++;
+        if (g_drainWaitTicks >= kDrainGraceTicks) {
+          if (g_drain != nullptr) {
+            g_drain(reinterpret_cast<void *>(pendingMgr));
+            if (g_drainWaitTicks == kDrainGraceTicks) {
+              LOGI("t=%llu request #%d still queued after %d ticks: drained manually",
+                   (unsigned long long)now, inFlight, kDrainGraceTicks);
+            }
+          }
+        } else {
+          setStateAndLog(kStateQueued, "Request queued; waiting for the manual drain");
+        }
+      }
+      if (now > g_stepDeadlineMs) {
+        LOGE("t=%llu no ItemStackResponse for request #%d within %llu ms (hidden)",
+             (unsigned long long)now, inFlight, (unsigned long long)kStepTimeoutMs);
+        sendHiddenClose(self, g_hiddenWindowId, now, "the response timed out");
+        clearHiddenOpen(false);
+        failAttempt(now, "no ItemStackResponse before the timeout");
+        g_phase = RefillPhase::Scan;
+        return;
+      }
+      setStateAndLog(2, "Waiting for the ItemStackResponse (hidden)");
       return;
     }
     const uintptr_t manager = containerManagerOf(self);
@@ -1969,18 +2389,37 @@ void tickHook(void *self) {
   }
   g_attemptActivation = activation;
   g_ownedManager = 0;
-  g_weOpenedScreen = true;
   g_containerTicks = 0;
   g_stepDeadlineMs = now + kStepTimeoutMs;
   g_phase = RefillPhase::Opening;
-  // v9.4: swallow the UI raise that follows the ContainerOpenPacket, so the inventory
-  // never becomes visible (the model still installs; the server sees the same packets).
-  g_suppressInventoryUi.store(true, std::memory_order_release);
-  LOGI("t=%llu open: sending InteractPacket action 6 (OpenInventory) through the inventory"
-       " key handler (ci=0x%" PRIxPTR ", player=0x%" PRIxPTR ", screen hidden)",
-       (unsigned long long)now, ci, reinterpret_cast<uintptr_t>(self));
+  // v9.5 hidden mode (default): the container-open hook swallows the inventory
+  // ContainerOpen event, so neither a screen nor a container model ever appears - no
+  // flash at all. The visible v9.4 path (screen raised, raise-notify suppressed) is the
+  // fallback after a server rejection and when the hooks are unexpectedly missing.
+  g_hiddenMode = !g_hiddenFallback && g_containerOpenOrig != nullptr &&
+                 g_closePacketCtor != nullptr;
+  g_hiddenOpened = false;
+  g_hiddenOpenSeen = g_serverOpenSeq.load(std::memory_order_acquire);
+  if (g_hiddenMode) {
+    g_weOpenedScreen = false;
+    g_hiddenOpen.store(true, std::memory_order_release);
+    LOGI("t=%llu open (hidden): sending InteractPacket action 6 through the inventory key"
+         " handler (ci=0x%" PRIxPTR ", player=0x%" PRIxPTR
+         "): the container screen will be swallowed",
+         (unsigned long long)now, ci, reinterpret_cast<uintptr_t>(self));
+  } else {
+    g_weOpenedScreen = true;
+    // v9.4: swallow the UI raise that follows the ContainerOpenPacket, so the inventory
+    // never becomes visible (the model still installs; the server sees the same packets).
+    g_suppressInventoryUi.store(true, std::memory_order_release);
+    LOGI("t=%llu open (visible, fallback): sending InteractPacket action 6 through the"
+         " inventory key handler (ci=0x%" PRIxPTR ", player=0x%" PRIxPTR ", screen hidden)",
+         (unsigned long long)now, ci, reinterpret_cast<uintptr_t>(self));
+  }
   g_openInventory(reinterpret_cast<void *>(ci), 0);
-  setStateAndLog(kStateOpening, "Waiting for the opened inventory screen to settle");
+  setStateAndLog(kStateOpening, g_hiddenMode
+                                    ? "Waiting for the server to open the hidden inventory"
+                                    : "Waiting for the opened inventory screen to settle");
   return;
 }
 
@@ -2159,6 +2598,12 @@ bool installHooks() {
   const uintptr_t showScreenAddr = verifyHelper(
       kShowScreenRva, kShowScreenEntry, sizeof(kShowScreenEntry),
       "container screen raise");
+  const uintptr_t containerOpenAddr = verifyHelper(
+      kContainerOpenHandlerRva, kContainerOpenHandlerEntry,
+      sizeof(kContainerOpenHandlerEntry), "container open handler");
+  const uintptr_t closePacketCtorAddr = verifyHelper(
+      kClosePacketCtorRva, kClosePacketCtorEntry, sizeof(kClosePacketCtorEntry),
+      "close packet ctor");
   const uintptr_t ciLocalPlayerAddr = verifyHelper(
       kCiGetLocalPlayerRva, kCiGetLocalPlayerEntry, sizeof(kCiGetLocalPlayerEntry),
       "ClientInstance getLocalPlayer");
@@ -2171,7 +2616,8 @@ bool installHooks() {
       finishAddr == 0 || addAddr == 0 || setItemAddr == 0 || setOffhandAddr == 0 ||
       stackAssignAddr == 0 || eventCtxGetterAddr == 0 || eventCtorAddr == 0 ||
       drainAddr == 0 || gate1Addr == 0 || gate2Addr == 0 || openInventoryAddr == 0 ||
-      closeInventoryAddr == 0 || showScreenAddr == 0 || ciLocalPlayerAddr == 0 ||
+      closeInventoryAddr == 0 || showScreenAddr == 0 || containerOpenAddr == 0 ||
+      closePacketCtorAddr == 0 || ciLocalPlayerAddr == 0 ||
       ciSenderAddr == 0) {
     return false;
   }
@@ -2246,6 +2692,7 @@ bool installHooks() {
   g_screenGate2 = reinterpret_cast<ScreenGateFn>(gate2Addr);
   g_openInventory = reinterpret_cast<OpenInventoryFn>(openInventoryAddr);
   g_closeInventory = reinterpret_cast<CloseInventoryFn>(closeInventoryAddr);
+  g_closePacketCtor = reinterpret_cast<ClosePacketCtorFn>(closePacketCtorAddr);
   g_base = base;
   g_emptyItem = reinterpret_cast<const void *>(emptyItemAddr);
   g_itemStackVtable = base + kItemStackVtableRva;
@@ -2304,10 +2751,22 @@ bool installHooks() {
     LOGE("Failed to install container screen raise hook at 0x%" PRIxPTR, showScreenAddr);
     return false;
   }
+  // v9.5: swallow the whole player-inventory ContainerOpen event while the mod itself is
+  // opening the inventory (the truly hidden open: no CraftingScreenController, no model,
+  // no screen). The server still opens its container; the readiness signal becomes the
+  // hook's own record, and the hidden close sends ContainerClosePacket directly.
+  if (pl::memory::hook(reinterpret_cast<void *>(containerOpenAddr),
+                       reinterpret_cast<void *>(containerOpenHook),
+                       reinterpret_cast<void **>(&g_containerOpenOrig)) != 0 ||
+      g_containerOpenOrig == nullptr) {
+    LOGE("Failed to install container open handler hook at 0x%" PRIxPTR, containerOpenAddr);
+    return false;
+  }
 
-  LOGI("AutoTotem v9.4 hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
+  LOGI("AutoTotem v9.5 hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
        " response@0x%" PRIxPTR " factories place=0x%" PRIxPTR " take=0x%" PRIxPTR
-       " swap=0x%" PRIxPTR " screenRaise=0x%" PRIxPTR
+       " swap=0x%" PRIxPTR " screenRaise=0x%" PRIxPTR " openSwallow=0x%" PRIxPTR
+       " closePacket=0x%" PRIxPTR
        " helpers getOffhand=0x%" PRIxPTR
        " getSelected=0x%" PRIxPTR " isItem=0x%" PRIxPTR
        " guard=0x%" PRIxPTR " finish=0x%" PRIxPTR " add=0x%" PRIxPTR
@@ -2315,7 +2774,8 @@ bool installHooks() {
        " payload=0x%" PRIxPTR " totemHash=0x%016" PRIx64
        " open=0x%" PRIxPTR " close=0x%" PRIxPTR " (LocalPlayer slot %zu)",
        tickTarget, eventTarget, responseAddr, placeFactoryAddr, takeFactoryAddr,
-       swapFactoryAddr, showScreenAddr, getOffhandAddr, getSelectedAddr, isItemAddr,
+       swapFactoryAddr, showScreenAddr, containerOpenAddr, closePacketCtorAddr,
+       getOffhandAddr, getSelectedAddr, isItemAddr,
        guardAddr, finishAddr, addAddr, setItemAddr, setOffhandAddr, payloadAddr,
        kTotemHash, openInventoryAddr, closeInventoryAddr, kCloseVtableSlot);
   return true;
