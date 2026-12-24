@@ -567,9 +567,10 @@ RefillPhase g_phase = RefillPhase::Scan;
 uintptr_t g_ownedManager = 0;   // container model recorded when the mod opened its screen
                                  // (0 for the player inventory: it installs no model)
 bool g_weOpenedScreen = false;  // the mod raised the current inventory screen itself
-int g_directTimeouts = 0;       // consecutive response timeouts of direct (screen-already-open)
-                                // sends; after kMaxDirectTimeouts the screen gates are no
-                                // longer trusted and the inventory is opened by the mod
+int g_directTimeouts = 0;       // consecutive FAILED direct sends (server error or response
+                                // timeout) while a screen the mod did not raise was open;
+                                // after kMaxDirectTimeouts the screen gates are no longer
+                                // trusted and the inventory is opened by the mod
 uint64_t g_stepDeadlineMs = 0;
 int g_containerTicks = 0;
 bool g_attemptActivation = false;  // current attempt started inside an activation window
@@ -1089,10 +1090,16 @@ bool validContainerModel(uintptr_t model) {
 // open" is read from the two LocalPlayer::tick screen gates (0x6540c50/0xc5c): both return
 // 1 while a screen is up. They do not tell WHICH screen (inventory, chat, pause) - the
 // caller combines this with "no container model", which rules out container screens.
-bool screenPresent(void *self) {
+// The raw gate values are returned for logging: v8's in-game test produced no visible
+// action at all, so every direct-send decision must be traceable.
+bool screenGatesOn(void *self, int *gate1, int *gate2) {
   if (g_screenGate1 == nullptr || g_screenGate2 == nullptr) return false;
   uint8_t *ctx = reinterpret_cast<uint8_t *>(self) + kPlayerGateContext;
-  return g_screenGate1(ctx) != 0 && g_screenGate2(ctx) != 0;
+  const int g1 = g_screenGate1(ctx);
+  const int g2 = g_screenGate2(ctx);
+  if (gate1 != nullptr) *gate1 = g1;
+  if (gate2 != nullptr) *gate2 = g2;
+  return g1 != 0 && g2 != 0;
 }
 
 // Closes the inventory screen ONLY when this mod raised it (g_weOpenedScreen) and no
@@ -1437,6 +1444,11 @@ void tickHook(void *self) {
       } else {
         LOGE("t=%llu Response for request #%d: ERROR result=%d", (unsigned long long)now,
              responseId, responseResult);
+        if (!g_weOpenedScreen) {
+          // A direct send (no screen raised by the mod) failed: the already-open screen
+          // the gates reported either is not there or rejects transfers - count it.
+          g_directTimeouts++;
+        }
         closeOwnedInventory(self, now, "the server rejected the request");
         failAttempt(now, "the server rejected the request");
         g_phase = RefillPhase::Scan;
@@ -1509,15 +1521,17 @@ void tickHook(void *self) {
                    "A container screen other than the player inventory is open; waiting");
     return;
   }
-  if (screenPresent(self) && g_directTimeouts < kMaxDirectTimeouts) {
+  int gate1 = 0, gate2 = 0;
+  const bool gatesOn = screenGatesOn(self, &gate1, &gate2);
+  if (gatesOn && g_directTimeouts < kMaxDirectTimeouts) {
     // A screen is already open and no container model is installed: the user's own
     // inventory screen (or another screen such as chat). The inventory key handler is a
     // toggle path, so the mod must not press it again: transfer directly and never open
     // or close the user's screen (g_weOpenedScreen stays false).
     g_attemptActivation = activation;
-    LOGI("t=%llu a screen is already open without a container model (user-opened):"
-         " sending the Place request without opening anything",
-         (unsigned long long)now);
+    LOGI("t=%llu a screen is already open without a container model (gates=%d%d,"
+         " failedDirect=%d/%d): sending the Place request without opening anything",
+         (unsigned long long)now, gate1, gate2, g_directTimeouts, kMaxDirectTimeouts);
     const SendOutcome outcome = sendRequest(self, now, plan, begin, offhand, playerInv);
     if (outcome == SendOutcome::Sent) {
       g_ownedManager = 0;
