@@ -39,15 +39,16 @@
 //   of every response element (stride 0x30); on an error or a kStepTimeoutMs step timeout the
 //   request is repeated at most kMaxRetries times.
 //
-// v7 server-authorized transfer: the server rejects inventory ItemStackRequests while no
-//   inventory screen is open (49/50, see docs/autototem/EVIDENCE.md §14), so the refill now
-//   runs a state machine in the tick: with no container screen open it opens the player
-//   inventory exactly like the inventory key does (0x5ef60ac: InteractPacket action 6,
-//   the server answers ContainerOpenPacket which installs HudContainerManagerModel type
-//   0x1f at [player+0x568]), waits kContainerSettleTicks, re-plans, sends the Place,
-//   then closes ONLY the screen it opened itself (LocalPlayer vt[0x700] = 0x65424ec:
-//   ContainerClosePacket + clear [player+0x568/+0x570] + UI notify). A screen the USER
-//   opened (inventory or any other container) is never opened or closed by the mod; into a
+// v7/v8 screen-routed transfer: the game only sends inventory ItemStackRequests from
+//   screen-gated paths (49/50, see docs/autototem/EVIDENCE.md sect. 14), so the refill runs a
+//   state machine in the tick: with no screen open it opens the player inventory exactly
+//   like the inventory key does (0x5ef60ac: InteractPacket action 6), settles
+//   kContainerSettleTicks, re-plans, sends the Place, then closes ONLY the screen it
+//   raised itself (LocalPlayer vt[0x700] = 0x65424ec: queue drain + UI controller notify
+//   through 0xac8bde8). v8: the player inventory installs no container model at
+//   [player+0x568] in 1.21.80 (its Hud model lives at +0x790, EVIDENCE.md sect. 16); v7.1
+//   waited for that model, timed out and left the screen open. A screen the USER opened
+//   (inventory or any other container) is never opened or closed by the mod; into a
 //   foreign container (chest/furnace) nothing is ever sent.
 //
 // Mirror fix (v3, kept as a guarded fallback): the slot infos of an ItemStackResponse are
@@ -311,12 +312,12 @@ constexpr uint8_t kScreenGate2Entry[] = {
 //   0x5ef60ac  inventory key handler: checks CI vt[0x108] (local player), CI vt[0x5c0],
 //              0xac90450(player) (no container manager, no pending request), then builds
 //              InteractPacket(action=6, runtimeId) and sends it via CI vt[0xa48] (sender)
-//              -> sender vt[0x18]. The server answers with ContainerOpenPacket, which
-//              installs the player's HudContainerManagerModel at [player+0x568].
-//   0x65424ec  LocalPlayer vtable +0x700 (close): drains the item-stack queue, sends
-//              ContainerClosePacket (id = model->vt[0x10](), type 0xf7) via
-//              [player+0x788]->vt[0x18], then 0xac8bde8 clears [player+0x568/+0x570] and
-//              notifies the UI controller [player+0x578] (the screen closes).
+//              -> sender vt[0x18]; the inventory screen comes up, but no container model
+//              is installed for it (EVIDENCE.md 16).
+//   0x65424ec  LocalPlayer vtable +0x700 (close): drains the item-stack queue, releases
+//              the model copy from [player+0x568], then 0xac8bde8 clears
+//              [player+0x568/+0x570] and notifies the UI controller [player+0x578]
+//              (0xac9dc8c, also with a null model), which closes the screen.
 // ---------------------------------------------------------------------------
 constexpr uintptr_t kOpenInventoryRva = 0x5ef60ac;    // inventory key handler
 constexpr uintptr_t kCloseInventoryRva = 0x65424ec;   // LocalPlayer::closeContainer (vt +0x700)
@@ -366,7 +367,9 @@ constexpr size_t kPlayerClientInstance = 0xc40;      // ClientInstance* (read by
 constexpr size_t kContainerModelTypeOffset = 0x51;   // u8 container type id (getter 0xabd8c2c:
                                                      // ldrb w0,[x0,#0x51]; setter 0xabd8c34)
 constexpr uint8_t kInventoryContainerType = 0x1f;    // HudContainerManagerModel (ctor 0xabde8f8
-                                                     // calls vt[0x28](this, 0x1f))
+                                                      // calls vt[0x28](this, 0x1f)). Built once in
+                                                      // player init (0xac823a0), kept at
+                                                      // [player+0x790]; never at [player+0x568]
 constexpr size_t kModelGetContainerIdSlot = 0x10;     // model vtable -> 0xabd8c1c (ldrb [x0+0x50])
 constexpr uintptr_t kModelGetContainerIdRva = 0xabd8c1c;
 constexpr size_t kModelGetTypeSlot = 0x20;            // model vtable -> 0xabd8c2c (ldrb [x0+0x51])
@@ -537,20 +540,22 @@ uint64_t g_lastHeartbeatMs = 0;              // 1 Hz diagnostic heartbeat stamp
 int g_lastLoggedState = -1;
 bool g_selectedTotemSeen = false;         // selected slot held a totem during this window
 
-// v7 refill state machine (game-thread only). The tick hook drives it:
+// v8 refill state machine (game-thread only). The tick hook drives it:
 //   Scan             - plan and decide (activation window / idle scan); with a Place plan:
-//                      no container -> open the inventory via 0x5ef60ac (InteractPacket
-//                      action 6); user-owned inventory (type 0x1f) -> transfer directly;
-//                      any other container (chest/furnace) -> wait without touching it
-//   Opening          - the open packet was sent; wait for the server's ContainerOpenPacket to
-//                      install the player's HudContainerManagerModel (type 0x1f) at +0x568
-//   ContainerWait    - our inventory model is installed: wait kContainerSettleTicks, re-plan,
-//                      send the Place request (a Busy send is retried until the step deadline)
-//   AwaitingResponse - Place request in flight; wait for handleItemStackResponse, then mirror
-//                      and close our own screen (kStepTimeoutMs per step)
-// g_ownedManager is the container model the mod's OWN open request installed; only that screen
-// is ever closed by the mod (LocalPlayer vt[0x700] = 0x65424ec). A user-opened inventory is
-// never opened/closed by the mod.
+//                      container model installed (chest/furnace) -> wait without touching
+//                      it; a screen already open without a model (the user's inventory or
+//                      another screen) -> transfer directly, never open/close it;
+//                      no screen -> open the inventory via 0x5ef60ac (InteractPacket
+//                      action 6)
+//   Opening          - the open packet was sent; settle kContainerSettleTicks. The player
+//                      inventory installs NO container model in 1.21.80 (EVIDENCE.md 16),
+//                      so a model appearing now is a foreign screen: leave it alone
+//   ContainerWait    - re-plan and send the Place request (a Busy send is retried until
+//                      the step deadline)
+//   AwaitingResponse - Place request in flight; wait for handleItemStackResponse, then
+//                      mirror and close the screen the mod raised (kStepTimeoutMs per step)
+// Only a screen raised by the mod itself (g_weOpenedScreen) is ever closed by the mod
+// (LocalPlayer vt[0x700] = 0x65424ec). A user-opened screen is never opened or closed.
 enum class RefillPhase : uint8_t {
   Scan = 0,
   Opening = 1,
@@ -559,7 +564,12 @@ enum class RefillPhase : uint8_t {
 };
 enum class SendOutcome : uint8_t { Sent, Busy, Failed };
 RefillPhase g_phase = RefillPhase::Scan;
-uintptr_t g_ownedManager = 0;
+uintptr_t g_ownedManager = 0;   // container model recorded when the mod opened its screen
+                                 // (0 for the player inventory: it installs no model)
+bool g_weOpenedScreen = false;  // the mod raised the current inventory screen itself
+int g_directTimeouts = 0;       // consecutive response timeouts of direct (screen-already-open)
+                                // sends; after kMaxDirectTimeouts the screen gates are no
+                                // longer trusted and the inventory is opened by the mod
 uint64_t g_stepDeadlineMs = 0;
 int g_containerTicks = 0;
 bool g_attemptActivation = false;  // current attempt started inside an activation window
@@ -717,6 +727,7 @@ void failAttempt(uint64_t now, const char *why) {
 void succeed(uint64_t now) {
   g_inFlightId.store(0, std::memory_order_release);
   g_retryCount = 0;
+  g_directTimeouts = 0;
   g_activationUntilMs.store(0, std::memory_order_relaxed);
   g_selectedTotemSeen = false;
   g_attemptActivation = false;
@@ -738,6 +749,8 @@ void resetTransientState() {
   g_mirror = MirrorApply{};
   g_phase = RefillPhase::Scan;
   g_ownedManager = 0;
+  g_weOpenedScreen = false;
+  g_directTimeouts = 0;
   g_stepDeadlineMs = 0;
   g_containerTicks = 0;
   g_attemptActivation = false;
@@ -1027,6 +1040,10 @@ constexpr int kStateSettling = 21;
 constexpr int kStateForeign = 22;
 constexpr int kStateNoClient = 23;
 constexpr int kContainerSettleTicks = 3;  // ticks to let the opened inventory settle
+// Direct sends (a screen was already open, not raised by the mod) that timed out this many
+// times in a row mean the screen gates report a screen that is not there: stop trusting
+// them and raise the inventory through the key handler instead.
+constexpr int kMaxDirectTimeouts = 2;
 
 // Activation window (ActorEvent 0x41): true while it is still running. An expired window is
 // cleared here; g_selectedTotemSeen survives while an attempt that started inside the window
@@ -1068,19 +1085,35 @@ bool validContainerModel(uintptr_t model) {
          g_base + kModelGetTypeRva;
 }
 
-// Closes the inventory screen ONLY when it is the one this mod opened: g_ownedManager must
-// still be the installed manager. Vanilla close routine LocalPlayer vt[0x700] = 0x65424ec:
-// drains the queue, sends ContainerClosePacket (type 0xf7), clears [player+0x568/+0x570]
-// and notifies the UI controller [player+0x578] so the screen closes.
+// The player inventory never installs a container model (EVIDENCE.md 16), so "a screen is
+// open" is read from the two LocalPlayer::tick screen gates (0x6540c50/0xc5c): both return
+// 1 while a screen is up. They do not tell WHICH screen (inventory, chat, pause) - the
+// caller combines this with "no container model", which rules out container screens.
+bool screenPresent(void *self) {
+  if (g_screenGate1 == nullptr || g_screenGate2 == nullptr) return false;
+  uint8_t *ctx = reinterpret_cast<uint8_t *>(self) + kPlayerGateContext;
+  return g_screenGate1(ctx) != 0 && g_screenGate2(ctx) != 0;
+}
+
+// Closes the inventory screen ONLY when this mod raised it (g_weOpenedScreen) and no
+// container model appeared since (a foreign screen is never closed). Vanilla close routine
+// LocalPlayer vt[0x700] = 0x65424ec: drains the queue, releases the model at
+// [player+0x568] (none for the inventory) and notifies the UI controller [player+0x578]
+// through 0xac8bde8 -> 0xac9dc8c even with a null model, which closes the screen.
 bool closeOwnedInventory(void *self, uint64_t now, const char *why) {
-  if (g_ownedManager == 0) return false;
+  if (!g_weOpenedScreen) {
+    LOGI("t=%llu not closing a screen: the mod did not open it (%s)",
+         (unsigned long long)now, why);
+    return false;
+  }
   const uintptr_t owned = g_ownedManager;
+  g_weOpenedScreen = false;
   g_ownedManager = 0;
   g_containerTicks = 0;
   g_stepDeadlineMs = 0;
   const uintptr_t manager = containerManagerOf(self);
   if (manager != owned) {
-    LOGI("t=%llu not closing a screen: the container manager changed (ours=0x%" PRIxPTR
+    LOGI("t=%llu not closing a screen: a container model appeared (ours=0x%" PRIxPTR
          " now=0x%" PRIxPTR ", %s)",
          (unsigned long long)now, owned, manager, why);
     return false;
@@ -1254,63 +1287,58 @@ void tickHook(void *self) {
 
   const bool activation = activationWindowOpen(now);
 
-  // 3) v7 state machine: open the inventory, wait for the container, send, close.
+  // 3) v8 state machine: open the inventory, settle, send, close.
   if (g_phase == RefillPhase::Opening) {
-    // InteractPacket(action=6) was sent through the inventory key handler: wait for the
-    // server's ContainerOpenPacket to install HudContainerManagerModel (type 0x1f) at
-    // [player+0x568]. Timeout kStepTimeoutMs, then retry (failAttempt).
+    // InteractPacket(action=6) was sent through the inventory key handler. 1.21.80 never
+    // installs a container model for the player inventory at [player+0x568] (the Hud model
+    // lives permanently at +0x790, see EVIDENCE.md 16), so this phase settles for
+    // kContainerSettleTicks (like baritone's advanceInventoryOpen) and hands over to
+    // ContainerWait; kStepTimeoutMs only fires when the tick itself stalls.
     const uintptr_t manager = containerManagerOf(self);
     if (manager != 0) {
-      if (!validContainerModel(manager)) {
-        LOGE("t=%llu container manager 0x%" PRIxPTR " failed the vtable check",
-             (unsigned long long)now, manager);
-        g_ownedManager = 0;
-        g_phase = RefillPhase::Scan;
-        return;
-      }
-      const uint8_t type = containerTypeOf(manager);
-      if (type == kInventoryContainerType) {
-        g_ownedManager = manager;
-        g_containerTicks = 0;
-        g_stepDeadlineMs = now + kStepTimeoutMs;
-        g_phase = RefillPhase::ContainerWait;
-        LOGI("t=%llu container opened by the server: manager=0x%" PRIxPTR
-             " type=0x%02x (player inventory, opened by the mod)",
-             (unsigned long long)now, manager, type);
-        setStateAndLog(kStateSettling,
-                       "Waiting for the opened inventory container to settle");
-        return;
-      }
-      // The server opened something that is not the player inventory (e.g. a horse
-      // screen after our packet raced a mount): never touch it.
-      LOGI("t=%llu server opened container type=0x%02x (manager=0x%" PRIxPTR
-           "), not the player inventory; leaving it alone",
-           (unsigned long long)now, type, manager);
+      // Any model that DOES appear here is not the player inventory (a race with a mount
+      // or another UI): never touch it, never close it, never send into it.
+      LOGI("t=%llu container model 0x%" PRIxPTR " (type=0x%02x) appeared while opening the"
+           " inventory; it is not the player inventory screen - leaving it alone",
+           (unsigned long long)now, manager, containerTypeOf(manager));
+      g_weOpenedScreen = false;
       g_ownedManager = 0;
+      g_stepDeadlineMs = 0;
+      g_containerTicks = 0;
       g_phase = RefillPhase::Scan;
       return;
     }
     if (now > g_stepDeadlineMs) {
-      LOGE("t=%llu the inventory did not open within %llu ms after InteractPacket action 6",
+      LOGE("t=%llu the inventory screen did not settle within %llu ms after InteractPacket"
+           " action 6",
            (unsigned long long)now, (unsigned long long)kStepTimeoutMs);
+      closeOwnedInventory(self, now, "the open settle timed out");
       g_phase = RefillPhase::Scan;
       g_ownedManager = 0;
-      failAttempt(now, "the inventory did not open");
+      failAttempt(now, "the inventory screen did not settle");
       return;
     }
-    setStateAndLog(kStateOpening, "Waiting for the server to open the inventory screen");
+    if (g_containerTicks < kContainerSettleTicks) {
+      ++g_containerTicks;
+      setStateAndLog(kStateOpening, "Waiting for the opened inventory screen to settle");
+      return;
+    }
+    g_stepDeadlineMs = now + kStepTimeoutMs;
+    g_phase = RefillPhase::ContainerWait;
     return;
   }
 
   if (g_phase == RefillPhase::ContainerWait) {
-    // Our inventory model is installed: settle kContainerSettleTicks (like baritone's
-    // advanceInventoryOpen), re-plan, then send the Place request. A Busy send is retried
-    // until the step deadline; the manager must stay the one we opened the whole time.
+    // The inventory screen is open (no model ever installs for it, EVIDENCE.md 16): settle
+    // kContainerSettleTicks, re-plan, then send the Place request. A Busy send is retried
+    // until the step deadline. A model that DOES appear at +0x568 now is a foreign
+    // container screen (mount/chest race): abandon without closing it.
     const uintptr_t manager = containerManagerOf(self);
-    if (manager != g_ownedManager) {
-      LOGI("t=%llu container manager changed while waiting (ours=0x%" PRIxPTR
-           " now=0x%" PRIxPTR "); back to scan",
-           (unsigned long long)now, g_ownedManager, manager);
+    if (manager != 0) {
+      LOGI("t=%llu container model 0x%" PRIxPTR " (type=0x%02x) appeared while the inventory"
+           " was open - not ours; back to scan",
+           (unsigned long long)now, manager, containerTypeOf(manager));
+      g_weOpenedScreen = false;
       g_ownedManager = 0;
       g_containerTicks = 0;
       g_stepDeadlineMs = 0;
@@ -1392,10 +1420,11 @@ void tickHook(void *self) {
       return;
     }
     const uintptr_t manager = containerManagerOf(self);
-    if (g_ownedManager != 0 && manager != g_ownedManager) {
-      LOGI("t=%llu the inventory screen closed while the request was in flight"
-           " (ours=0x%" PRIxPTR " now=0x%" PRIxPTR ")",
-           (unsigned long long)now, g_ownedManager, manager);
+    if (manager != 0) {
+      LOGI("t=%llu container model 0x%" PRIxPTR " (type=0x%02x) appeared while the request"
+           " was in flight - not ours",
+           (unsigned long long)now, manager, containerTypeOf(manager));
+      g_weOpenedScreen = false;
       g_ownedManager = 0;
     }
     if (haveResponse) {
@@ -1417,6 +1446,7 @@ void tickHook(void *self) {
     if (now > g_stepDeadlineMs) {
       LOGE("t=%llu no ItemStackResponse for request #%d within %llu ms",
            (unsigned long long)now, inFlight, (unsigned long long)kStepTimeoutMs);
+      if (!g_weOpenedScreen) g_directTimeouts++;
       closeOwnedInventory(self, now, "the response timed out");
       failAttempt(now, "no ItemStackResponse before the timeout");
       g_phase = RefillPhase::Scan;
@@ -1458,9 +1488,9 @@ void tickHook(void *self) {
     return;
   }
 
-  // 6) A Place plan: reach the inventory. The server rejects inventory requests while no
-  // inventory screen is open (baritone note, 49/50), so the state machine below either
-  // uses the screen that is already open or opens the player inventory itself.
+  // 6) A Place plan: reach the inventory screen. The transfer only goes out while an
+  // inventory screen is up (the game sends item requests from screen-gated paths), so the
+  // state machine below either uses a screen that is already open or opens the inventory.
   const uintptr_t manager = containerManagerOf(self);
   if (manager != 0) {
     if (!validContainerModel(manager)) {
@@ -1468,24 +1498,29 @@ void tickHook(void *self) {
            (unsigned long long)now, manager);
       return;
     }
-    const uint8_t type = containerTypeOf(manager);
-    if (type != kInventoryContainerType) {
-      // A chest/furnace/menu container is open: never send into a foreign container and
-      // never close it. The idle scan re-checks every kIdleScanMs; when it closes, the
-      // refill proceeds (the activation window may have expired by then - accepted).
-      setStateAndLog(kStateForeign,
-                     "A container screen other than the player inventory is open; waiting");
-      return;
-    }
-    // The player's own inventory screen is open (the user opened it): transfer directly,
-    // never open and never close the user's screen.
+    // A chest/furnace/menu container is open. The player inventory never installs a model
+    // (EVIDENCE.md 16), so every model is a foreign container: never send into it and
+    // never close it. The idle scan re-checks every kIdleScanMs; when it closes, the
+    // refill proceeds (the activation window may have expired by then - accepted).
+    LOGI("t=%llu container screen open (manager=0x%" PRIxPTR ", type=0x%02x%s): waiting",
+         (unsigned long long)now, manager, containerTypeOf(manager),
+         containerTypeOf(manager) == kInventoryContainerType ? ", hud model" : "");
+    setStateAndLog(kStateForeign,
+                   "A container screen other than the player inventory is open; waiting");
+    return;
+  }
+  if (screenPresent(self) && g_directTimeouts < kMaxDirectTimeouts) {
+    // A screen is already open and no container model is installed: the user's own
+    // inventory screen (or another screen such as chat). The inventory key handler is a
+    // toggle path, so the mod must not press it again: transfer directly and never open
+    // or close the user's screen (g_weOpenedScreen stays false).
     g_attemptActivation = activation;
-    LOGI("t=%llu player inventory is open (manager=0x%" PRIxPTR
-         ", user-opened): sending the Place request",
-         (unsigned long long)now, manager);
+    LOGI("t=%llu a screen is already open without a container model (user-opened):"
+         " sending the Place request without opening anything",
+         (unsigned long long)now);
     const SendOutcome outcome = sendRequest(self, now, plan, begin, offhand, playerInv);
     if (outcome == SendOutcome::Sent) {
-      g_ownedManager = 0;  // not ours: never closed by the mod
+      g_ownedManager = 0;
       g_stepDeadlineMs = now + kStepTimeoutMs;
       g_phase = RefillPhase::AwaitingResponse;
     } else if (outcome == SendOutcome::Busy) {
@@ -1495,11 +1530,12 @@ void tickHook(void *self) {
     return;
   }
 
-  // No container screen: open the inventory the same way the inventory key does.
+  // No screen (or the gates were proven wrong by kMaxDirectTimeouts direct timeouts): open
+  // the inventory the same way the inventory key does.
   // 0x5ef60ac(CI, 0) validates CI vt[0x108] (local player), CI vt[0x5c0] and
   // 0xac90450(player) itself, then sends InteractPacket(action=6, runtimeId) through
-  // CI vt[0xa48] (sender). The server answers ContainerOpenPacket, which installs the
-  // inventory model the Opening phase waits for.
+  // CI vt[0xa48] (sender) and raises the inventory screen. No container model is
+  // installed for it; the Opening phase only waits for the screen to settle.
   const uintptr_t ci = load<uintptr_t>(self, kPlayerClientInstance);
   if (g_openInventory == nullptr || !validClientInstance(ci)) {
     setStateAndLog(kStateNoClient,
@@ -1509,6 +1545,7 @@ void tickHook(void *self) {
   }
   g_attemptActivation = activation;
   g_ownedManager = 0;
+  g_weOpenedScreen = true;
   g_containerTicks = 0;
   g_stepDeadlineMs = now + kStepTimeoutMs;
   g_phase = RefillPhase::Opening;
@@ -1516,7 +1553,7 @@ void tickHook(void *self) {
        " key handler (ci=0x%" PRIxPTR ", player=0x%" PRIxPTR ")",
        (unsigned long long)now, ci, reinterpret_cast<uintptr_t>(self));
   g_openInventory(reinterpret_cast<void *>(ci), 0);
-  setStateAndLog(kStateOpening, "Waiting for the server to open the inventory screen");
+  setStateAndLog(kStateOpening, "Waiting for the opened inventory screen to settle");
   return;
 }
 
