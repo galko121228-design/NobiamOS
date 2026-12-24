@@ -518,3 +518,147 @@ isReadable(vptr) = false. Чтение +0 у живого объекта — р�
 инвентарь, чат и паузу. Поэтому в v8: «гейты == 1 И нет модели в +0x568» = «уже открыт
 экран без контейнера» → перенос без открытия/закрытия; после kMaxDirectTimeouts=2
 таймаутов таких прямых отправок гейтам не верят и экран открывает мод.
+
+## 18. Ответ сервера на наш Place: result=50 = FailedToValidateDstSlot — CONFIRMED (v9.2)
+
+Лог теста v9.1 (внутриигровая LOG-панель, фильтр «Тотем»):
+`Request #-3 Place: src cid=28 slot=1 netId[var=0 val=0x0000000000000007] -> dst cid=34 slot=1`
+→ через ~50 мс `Response for request #-3: ERROR result=50` (так же #-17 и #-19 во всех
+попытках). Запрос реально уходит: при нашем экране тик очередь не дренил
+(`still queued after 5 ticks: drained manually`), но ручной drain отправил её, сервер
+ответил именно result=50.
+
+Формат ответа (перепроверено): вектор элементов stride 0x30, result u8 @+0x00
+(`ldrb w0,[x26]`), requestId u32 @+0x10. `handleItemStackResponse` 0xaaf877c диспетчеризует
+result по хэш-таблице 0xaaf90f8 (код→обработчик, ветка ошибки 0xaaf8ef0). Зеркало v5
+выполнялось только при result==0 → в тестах v5 сервер отвечал OK.
+
+ItemStackNetResult (совпадает с BedrockProtocol):
+
+| код | имя |
+|-----|-----|
+| 0   | Success |
+| 1   | Error |
+| 12  | InvalidItemNetId |
+| 49  | FailedToValidateSrcSlot |
+| 50  | FailedToValidateDstSlot |
+| 51  | InvalidAdjustedAmount |
+| 54  | CannotSwapItem |
+| 55  | CannotPlaceItem |
+| 61  | InvalidSourceContainer |
+| 67  | ScreenStackError |
+
+Вывод: источник проходит валидацию (cid 28 slot 1 — слот инвентаря с тотемом), отвергается
+именно слот-назначение (cid 34 slot 1, offhand). Проверяемые гипотезы:
+(а) поля dst SlotInfo (variant/payload пустого offhand, rawId/hasValue);
+(б) номер слота offhand: 1 или 0; (в) схема действий — в ванильном UI драг, вероятно, идёт
+парой Take(слот→курсор) + Place(курсор→offhand) через псевдо-контейнер курсора, а не
+прямым Place(инвентарь→offhand). Для ответа на все три вопроса v9.2 снимает ванильные
+действия хуками фабрик (§19) и печатает dst SlotInfo (§22).
+
+## 19. ItemStackRequest: SlotInfo, действия, фабрики, ванильный билдер — CONFIRMED (v9.2)
+
+### SlotInfo (0x28 байт)
+`+0x00 u8 containerId`, `+0x04 i32 rawId`, `+0x08 u8 hasValue`, `+0x0c u8 slot`,
+`+0x10..0x1f payload[0x10]`, `+0x20 i32 variant`.
+
+Заполнение payload: `0xaaf23c8(out, netIdPtr)`:
+- `out[0] = 0`, `out+0x10` (variant) = -1;
+- `variant = [netIdPtr+0x10]`; если `variant == -1` → выход (payload остаётся нулевым);
+- иначе вызов копировщика из таблицы `0xe8832b0[variant]` и `[out+0x10] = variant`;
+- variant 0 → `ldr/str w8,[netIdPtr]→[out]` (копируются 4 байта значения).
+
+Net-id хвост ItemStack: `g_stackNetId 0xb9fa624` = `stack+0x80`; вариант лежит в
+`stack+0x90` (netId+0x10), первые 4 байта значения — в `stack+0x80` (netId+0x00).
+В логе v9.1 `netId[var=0 val=0x7]` — это variant @SlotInfo+0x20 и payload[0..3] @+0x10.
+
+### Слоты из модели контейнера: 0xabb25cc(out, containerModel, slotOffset, netIdPtr)
+- берёт shared/weak на модель (0xac043b4), `slot = vt[0xb8](model) + slotOffset`;
+- копирует 8 байт `model+0x28` → `SlotInfo+0` (cid u8 @+0x28, rawId i32 @+0x2c) и 4 байта
+  `model+0x30` → `SlotInfo+8` (hasValue), slot → `+0xc`;
+- payload/variant — через `0xaaf23c8(out+0x10, netIdPtr)`;
+- `x1 == 0` → SlotInfo обнуляется (`0xaaf23bc`).
+
+### Действие (0x60 байт), ctor 0xab00834(this, w1 type, w2 amount, x3 src, x4 dst, w5 hasSrc, w6 hasDst)
+`+0 vptr`, `+8 u8 type`, `+9 u8 hasSrc`, `+0xa u8 hasDst`, `+0xb u8 amount`,
+`+0x10 SlotInfo src (0x28)`, `+0x38 SlotInfo dst (0x28)`. Variant -1 → payload не копируется.
+Запись в пакет: vtable+0x28 = `0xab009cc` (amount, `0xabfca70(src@+0x10)`, slot @+0x1c,
+switch по variant, затем dst).
+
+### Фабрики (все возвращают объект 0x60 байт через скрытый указатель x8)
+| фабрика | аргументы (x0,x1,x2) | вызов | type | vptr |
+|---------|----------------------|-------|------|------|
+| Place `0xabb2934` | `&amount i32, src*, dst*` | `0xab015dc` → ctor(w1=1, w5=1, w6=1) | 1 | `0xe882e70` |
+| Take  `0xabb29a0` | `&amount i32, src*, dst*` | `0xab01598` → ctor(w1=0, w5=1, w6=1) | 0 | `0xe882e28` |
+| Swap  `0xabb2a0c` | `src*, dst*` (без amount) | `0xab01620` → ctor(w1=2, w5=1, w6=0) | 2 | `0xe882eb8` |
+
+(Entry-байты всех трёх проверены в v9.2 до установки хуков.)
+
+### Ванильная сборка запроса Place: 0xabaac54 (вход 0xabaa808)
+- `0xabab228`: netId стеков `0xb9fa624(stack)` → `0xaaf23c8` для src (`[sp+0x100]`, payload
+  @x29-0x58) и dst (`[sp+0x10]`, payload @x29-0x70);
+- `0xabb25cc` строит src SlotInfo @x29-0x98 (модель x27, слот `[x19+0x18]`) и dst SlotInfo
+  @x29-0xc0 (модель x28, слот `[x21+0x18]`);
+- amount @0xabab4a4 = `w25` (count до, `[sp+0x16a]` загружен @0xabab29c) − `w8` (count после,
+  @0xabab468); `sp+0x148` — ItemStack (count @+0x22);
+- ветвление по типу `[sp+0x1c]`: 0 и 2 → фабрика Take (`0xabb29a0`, @0xabab4cc); 1 → фабрика
+  Place (`0xabb2934`, @0xabab4f4); при `[sp+0xc] != 0 && после != 0` — альтернативная ветка
+  `0xabab474..`;
+- вторая фаза (`0xabab50c..0x5d8`): фабрика Swap (`0xabb2a0c`, @0xabab5b8), addAction
+  (`0xabab5e4`), finish (`0xabab650`);
+- курсорные дескрипторы-кандидаты: `0xac03e58` (`{0, w1, 0}`), `0xac03e64` (`{1, w1, 0}`),
+  `0xac03e74` (`{2, w1, 0}`) — маленькие struct'ы {u32 вид, u32 слот, u8 флаг}; точная роль
+  в сборке запроса не разобрана;
+- не разобраны: `0xabb2730`, `0xabb1a00`, `0xac04d88`, `0xac04f28`→`0xac0482c`,
+  `0xac043e4`, `0xb9f5aa0`.
+
+Гипотеза для v9.2: ванильный драг в UI идёт НЕ одним Place(инвентарь→offhand), а парой
+Take(слот→курсор) + Place(курсор→offhand) через псевдо-контейнер курсора. Хуки фабрик
+(place/take/swap) в v9.2 покажут точный набор действий и все поля SlotInfo при ручном драге.
+
+## 20. Модели контейнеров: Offhand/Inventory/база; модель в [player+0x568] при инвентаре — CONFIRMED (v9.2)
+
+- `OffhandContainerModel`: ctor `0xab7c4c8`, vtable `0xe891cb8`, cid `0x22` (34), 1 слот;
+  `vt+0xb8` = `0xab7c698` = `mov w0,#1; ret` (база слота offhand = 1); `vt+0xc8` =
+  `0xab7c748`. Единственный вызыватель ctor — `0xabd985c` (конструктор экрана инвентаря;
+  там же cid 0x1c(28) через `0xabdaacc`, cid 0x1d(29) через `0xabdabcc`, броня cid 0xd
+  через `0xab7c8bc`).
+- `InventoryContainerModel`: vtable `0xe895d40`; `vt+0xb8` = `0xabe7f60`: cid==0x1d →
+  `0xac7ac70`+`0xac48838` (=9), иначе 0; `vt+0xc8` = `0xabe8214`.
+- Базовый ctor `ContainerManagerModel` `0xabe2f38(x0, {cid u8, rawId i32, hasValue u8}, w2, w3, w4)`
+  кладёт cid/rawId в `+0x28`, hasValue в `+0x30`, и НЕ пишет `+0x50`/`+0x51` (тип ставит
+  сабкласс через `vt[0x28]`). Для offhand/инвентаря hasValue=0, rawId=0 → наш заголовок
+  SlotInfo совпадает с ванильным (при условии, что ванильный дескриптор offhand имеет
+  slotOffset=0 → slot = 1).
+- `HudContainerManagerModel`: vtable `0xe8954d0`; vt+0x10/+0x18 — getter/setter containerId
+  @+0x50, vt+0x20/+0x28 — getter/setter type @+0x51; ctor `0xabde8f8` вызывает
+  `vt[0x28](this, 0x1f)`; единственный вызыватель — init игрока `0xac823a0` → `[player+0x790]`.
+- Писатель модели в `[player+0x568]`: `0xac8bf1c(player, shared_ptr*)` (требует ненулевой
+  UI-контроллер `[player+0x578]`, уведомляет `0xac9dc8c`), обёртка `0xabfe054` — 29 вызовов.
+
+### Факт из лога v9.1 (опровергает §16 в части «ничего не появляется»)
+После открытия инвентаря модом (`0x5ef60ac`) в `[player+0x568]` ПОЯВИЛАСЬ модель и висела:
+`container model ... (type=0xff)` → `container screen open ... type=0xff: waiting`; гейты
+тика при этом `screenGates=01` (не 11). Т.е. модель инвентаря в 1.21.80 всё же ставится в
++0x568, но её байт типа `+0x51` = 0xff (а не 0x1f, как у Hud-модели из +0x790). База
+ContainerManagerModel +0x51 не пишет — вероятно, это `InventoryContainerModel`
+(vtable `0xe895d40`) или другой сабкласс без установленного типа. v9.2 логирует у модели
+`vtable=base+0x...` и `cid=0x..` (+0x50), чтобы опознать её точно; в v9.3 «свой инвентарь»
+надо определять по этой модели (тогда же исчезнет ручной drain: тик будет дренить очередь
+при gates=11).
+
+## 21. Справочник: валидация Take/Place на сервере (PocketMine ItemStackRequestExecutor)
+
+PocketMine-MP — не цель, а открытый эталон серверной логики:
+- Take и Place обрабатываются одинаково: `transferItems(src, dst, count)` =
+  `removeItemFromSlot(src)` → `addItemToSlot(dst)`;
+- `getBuilderInventoryAndSlot` транслирует container id/slot через
+  `ItemStackContainerIdTranslator` + `locateWindowAndSlot` и проверяет существование слота;
+  ошибки источника → 49 (`FailedToValidateSrcSlot`), назначения → 50
+  (`FailedToValidateDstSlot`);
+- если `stackId != requestId` — `matchItemStack`: серверный net id должен совпадать с
+  отслеживаемым (отрицательные id — клиентские request id);
+- `addItemToSlot` отвергает непустой несовместимый dst.
+
+Согласуется с нашим result=50: источник (cid 28 slot 1) прошёл, отказал dst-слот (cid 34
+slot 1). Значит в dst SlotInfo или в схеме действий есть отличие от того, что шлёт ваниль.

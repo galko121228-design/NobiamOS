@@ -5,7 +5,7 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: v9.1 (VISIBLE-HAND SELF-HEAL) WRITTEN, WAITING FOR CI + IN-GAME TEST
+## Status: v9.2 (CALIBRATION: vanilla action capture + response ring + model vtable) WRITTEN, WAITING FOR CI + IN-GAME TEST
 - [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
       0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
 - [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
@@ -180,6 +180,40 @@
       (EVIDENCE §15). Фикс: heapVtableOf (валидация через vtable объекта, она в
       библиотеке) + validContainerModel (слоты vtable модели +0x10→0xabd8c1c,
       +0x20→0xabd8c2c — подтверждено дампами Hud И Chest vtable). Логика v7 не менялась.
+- [x] Лог v9.1 из LOG-панели разобран (EVIDENCE §18–§21):
+      * наш Place уходит (ручной drain после 5 тиков), сервер отвечает ERROR result=50 =
+        FailedToValidateDstSlot: источник (cid 28 slot 1) валиден, отвергнут dst
+        (cid 34 slot 1, offhand); формат ответа (result u8 @0, requestId @+0x10) верен;
+      * гейты тика: 01 при нашем экране (тик не дренит очередь), 11 при пользовательском;
+      * после открытия инвентаря модом в [player+0x568] висит модель с type=0xff (не
+        Hud-тип 0x1f) → мод считает экран чужим и ждёт; §16 («модели нет вовсе») в этой
+        части опровергнут логом;
+      * разобраны SlotInfo/Place-action/ctor 0xab00834, фабрики Place/Take/Swap, ванильный
+        билдер 0xabaac54, модель слотов 0xabb25cc, Offhand/Inventory-модели (offhand
+        vt+0xb8=1 → slot 1, cid 0x22), база ContainerManagerModel 0xabe2f38, справочник
+        PocketMine (Take/Place = transferItems, 49/50).
+- [x] v9.2 написан (калибровка, поведение переноса не меняется):
+      * response-хук: кольцо ВСЕХ ответов (requestId+result) + сырые 0x30 байт нашей
+        записи (g_respRing/g_ownEntry; network-поток — только атомики);
+      * fail-closed хуки фабрик действий place 0xabb2934, take 0xabb29a0, swap 0xabb2a0c
+        (entry-байты 32/48/40 проверяются до установки): кольцо g_factRing (16×24 qword),
+        лог в тике: вход (amount, src/dst SlotInfo) и собранное действие (type/hasSrc/
+        hasDst/amount + обе SlotInfo); свои вызовы помечаются own=1;
+      * строка «Request #N Place» печатает src И dst SlotInfo (cid/slot/rawId/hasVal/
+        var/payload) и входные net-id (variant @stack+0x90, v0 @stack+0x80, count);
+      * в логах модели контейнера добавлены vtable=base+0x... и cid (+0x50);
+      * баннер/лог установки: «AutoTotem v9.2 hooked ... factories place/take/swap».
+      check_syntax.py: ок (только предсуществующий em-dash в комментарии).
+- [ ] CI для v9.2 + тест в игре: включить мод, тотемы в инвентаре / offhand пуст; дать моду
+      открыть экран (он застрянет в waiting на модели type=0xff — это ок для калибровки),
+      затем ВРУЧНУЮ перетащить тотем в offhand; LOG → «Тотем» → «Копировать» → прислать лог.
+      Сравниваем: ванильные factory call (own=0) vs наш (own=1): cid/slot offhand (34/1
+      или иной), порядок Take/Place/Swap, dst SlotInfo (var/payload/hasVal/rawId), amount;
+      и vtable модели в +0x568 (ожидаемые кандидаты: 0xe895d40 InventoryContainerModel,
+      Hud 0xe8954d0, Offhand 0xe891cb8).
+- [ ] v9.3 по результатам калибровки: исправить dst SlotInfo/схему действий (возможно
+      пара Take+Place через курсор), признать модель инвентаря своей (перестать считать
+      её чужой; тик будет дренить очередь при gates=11), затем скрыть мелькание экрана.
 - [ ] Пункт 4 плана: не показывать экран, если открытие наше (обработчик ContainerOpen /
       подавление UI-контроллера [player+0x578])
 - [ ] Автокликер (ветка `autoclicker` от `autototem-rebuild`)
@@ -189,6 +223,10 @@
   таймауты, retry-бюджет, idle-скан, чтение offhand/инвентаря, план из autototem_core.h, отправка.
 - Хук 2: LocalPlayer::handleActorEvent (slot 70): eventId&0xff == 0x41 → окно 1000 мс.
 - Хук 3: handleItemStackResponse (0xaaf877c): до orig — bounded-чтение вектора, атомики.
+- Хуки 4-6 (v9.2, калибровка): фабрики действий place 0xabb2934 / take 0xabb29a0 /
+  swap 0xabb2a0c — вызывают orig и публикуют вход/действие в кольцо g_factRing
+  (атомики; свои вызовы из sendRequest помечены own=1); тик печатает записи и кольцо
+  ответов g_respRing. Логика переноса v9.2 не изменена.
 - Рука = offhand, если там тотем (Wait — обновление ещё не пришло), иначе при щите/иных
   предметах и при осевшем main-hand тотеме — refill выбранного слота (cid 28 slot=selected,
   источник никогда не selected, занятый слот не трогаем). Пустая offhand без срабатывания —
@@ -220,22 +258,24 @@
       we opened» (t=) → зеркальные записи; heartbeat 1 Гц «tick alive: screenGates=%d%d».
 
 ## Next
-1. push ветки `autototem-rebuild`, дождаться Android CI (native core tests + APK).
-2. Пользователь проверяет v9 (EVIDENCE §10 + §14 + §16): тотем в левой руке сразу
-   после срабатывания; экран инвентаря закрывается сам (держится ~6-7 тиков — открытие,
-   settle, отправка тиком, ответ, 3 тика на руку); слот-источник пуст; повторные
-   срабатывания и щит→main-hand работают; сундук/меню не ломаются; свой инвентарь
-   пользователя не закрывается модом.
-3. Если не сработает — по логам t= определить шаг: heartbeat → срабатывание →
-   «open: sending InteractPacket action 6» → запрос → (резерв «drained manually»?) →
-   ответ OK → «Transfer accepted; the tick is updating the hand» → «closed the
-   inventory screen we opened». Обрывы:
-   * нет ответа и есть «drained manually» → тик не drains очередь при открытом
-     экране — разбирать, почему гейт-блок не зовёт sendPending;
-   * «Response … ERROR result=N» при открытом экране → неверный netId/слот-инфы или
-     сервер не успел открыть инвентарь (проверить settle) — разбирать ответ сервера;
-   * ответ OK, тотем в инвентаре пропал, но рука пуста → зеркало/кэш +0xc70 —
-     разбирать шаги 3-4 applyMirror и рендер-нотифай.
-4. Пункт 4 плана: скрыть мелькание экрана (не показывать экран, если открытие наше).
-5. Затем ветка `autoclicker` (CPS 1..20 с разгоном, атака тем же путём, что и кнопка —
+1. Закоммитить v9.2, запушить `autototem-rebuild`, дождаться Android CI (native core
+   tests + APK).
+2. Пользователь: включить мод, тотемы в инвентаре, offhand пуст; дождаться, пока мод сам
+   откроет инвентарь (в логе будет `container model ... type=0xff` и `waiting` — так и
+   должно быть в v9.2), затем ВРУЧНУЮ перетащить тотем в offhand (экран при этом уже
+   открыт; если закрылся — открыть инвентарь вручную и перетащить). LOG → «Тотем» →
+   «Копировать» → прислать лог.
+3. По логу сравнить ванильные `factory call ... own=0` (place/take/swap) с нашим
+   `factory call ... own=1` в `Request #N Place(...)`:
+   * dst SlotInfo: cid/slot (34/1?), rawId/hasVal, variant/payload у offhand;
+   * набор и порядок действий (один Place или Take+Place через курсорный контейнер);
+   * amount; `response entry seen by the hook` для ванильного запроса (result=0?);
+   * `vtable=base+0x...` и cid у модели в [player+0x568] (0xe895d40 = InventoryContainerModel,
+     0xe8954d0 = Hud, 0xe891cb8 = Offhand, 0xe52bfd0 = Chest).
+4. v9.3: исправить dst SlotInfo/схему действий (возможно, пара Take+Place через курсор);
+   признать модель инвентаря своей (не считать её чужой — тик начнёт дренить очередь
+   сам при gates=11, ручной drain уйдёт); проверить перенос в игре.
+5. После рабочего переноса — пункт 4 плана: скрыть мелькание экрана (не показывать экран,
+   если открытие наше).
+6. Затем ветка `autoclicker` (CPS 1..20 с разгоном, атака тем же путём, что и кнопка —
    образец attackhook.cpp slot 112 swing).

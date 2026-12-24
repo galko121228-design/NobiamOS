@@ -100,6 +100,7 @@
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <mutex>
@@ -129,6 +130,8 @@ constexpr uintptr_t kGetOffhandRva = 0xaf736fc;   // getOffhandSlot(player) -> I
 constexpr uintptr_t kGetSelectedRva = 0xac48f3c;  // getSelectedStack(PlayerInventory) -> ItemStack const&
 constexpr uintptr_t kIsItemRva = 0xb9e2b60;       // isItem(stack, HashedString const*, bool)
 constexpr uintptr_t kPlaceFactoryRva = 0xabb2934; // make_unique<ItemStackRequestActionPlace>
+constexpr uintptr_t kTakeFactoryRva = 0xabb29a0;  // make_unique<ItemStackRequestActionTake>
+constexpr uintptr_t kSwapFactoryRva = 0xabb2a0c;  // make_unique<ItemStackRequestActionSwap>
 constexpr uintptr_t kGuardRva = 0xab04034;        // ItemStackRequest guard / beginRequest
 constexpr uintptr_t kFinishRva = 0xab0405c;      // endRequest + push to outgoing queue
 constexpr uintptr_t kAddActionRva = 0xab04094;    // addRequestAction wrapper
@@ -227,6 +230,27 @@ constexpr uint8_t kPlaceFactoryEntry[] = {
     0xfd, 0x03, 0x00, 0x91, 0xf6, 0x57, 0x02, 0xa9,
     0xf4, 0x4f, 0x03, 0xa9, 0xf7, 0x03, 0x00, 0xaa,
     0x00, 0x0c, 0x80, 0x52, 0xf5, 0x03, 0x02, 0xaa,
+};
+
+// makeTake 0xabb29a0: identical prologue + mov w0,#0x60; mov x21,x2; then mov x22,x1;
+// mov x19,x8; bl operator new (the trailing bytes differ from the place factory).
+constexpr uint8_t kTakeFactoryEntry[] = {
+    0xfd, 0x7b, 0xbc, 0xa9, 0xf7, 0x0b, 0x00, 0xf9,
+    0xfd, 0x03, 0x00, 0x91, 0xf6, 0x57, 0x02, 0xa9,
+    0xf4, 0x4f, 0x03, 0xa9, 0xf7, 0x03, 0x00, 0xaa,
+    0x00, 0x0c, 0x80, 0x52, 0xf5, 0x03, 0x02, 0xaa,
+    0xf6, 0x03, 0x01, 0xaa, 0xf3, 0x03, 0x08, 0xaa,
+    0x62, 0xb3, 0xe1, 0x94, 0xf4, 0x03, 0x00, 0xaa,
+};
+
+// makeSwap 0xabb2a0c: stp x29,x30,[sp,#-0x30]!; ...; mov x22,x0; mov w0,#0x60;
+// mov x21,x1; mov x19,x8; bl operator new (two SlotInfo arguments, no amount).
+constexpr uint8_t kSwapFactoryEntry[] = {
+    0xfd, 0x7b, 0xbd, 0xa9, 0xf6, 0x57, 0x01, 0xa9,
+    0xfd, 0x03, 0x00, 0x91, 0xf4, 0x4f, 0x02, 0xa9,
+    0xf6, 0x03, 0x00, 0xaa, 0x00, 0x0c, 0x80, 0x52,
+    0xf5, 0x03, 0x01, 0xaa, 0xf3, 0x03, 0x08, 0xaa,
+    0x49, 0xb3, 0xe1, 0x94, 0xf4, 0x03, 0x00, 0xaa,
 };
 
 constexpr uint8_t kGuardEntry[] = {
@@ -371,6 +395,8 @@ constexpr size_t kPlayerContainerManager = 0x568;    // shared_ptr<ContainerMana
                                                      // (control block @ +0x570); isContainerOpen
                                                      // 0xac9d548 = (ptr != 0)
 constexpr size_t kPlayerClientInstance = 0xc40;      // ClientInstance* (read by 0x654261c)
+constexpr size_t kContainerModelIdOffset = 0x50;     // u8 container id (getter 0xabd8c1c:
+                                                     // ldrb w0,[x0,#0x50]; setter 0xabd8c24)
 constexpr size_t kContainerModelTypeOffset = 0x51;   // u8 container type id (getter 0xabd8c2c:
                                                      // ldrb w0,[x0,#0x51]; setter 0xabd8c34)
 constexpr uint8_t kInventoryContainerType = 0x1f;    // HudContainerManagerModel (ctor 0xabde8f8
@@ -486,6 +512,8 @@ using GuardFn = void (*)(RequestGuard *, void *);
 using FinishFn = void (*)(RequestGuard *);
 using AddActionFn = void (*)(RequestGuard *, ActionSlot *);
 using PlaceFactoryFn = ActionSlot (*)(const int32_t *, const SlotInfo *, const SlotInfo *);
+using TakeFactoryFn = ActionSlot (*)(const int32_t *, const SlotInfo *, const SlotInfo *);
+using SwapFactoryFn = ActionSlot (*)(const SlotInfo *, const SlotInfo *);
 using SlotInfoPayloadFn = void (*)(void *, void *);
 using StackNetIdFn = void *(*)(void *);
 using SetItemFn = void (*)(void *, int32_t, const void *);
@@ -514,6 +542,9 @@ GuardFn g_guard = nullptr;
 FinishFn g_finish = nullptr;
 AddActionFn g_addAction = nullptr;
 PlaceFactoryFn g_placeFactory = nullptr;
+PlaceFactoryFn g_placeFactoryOrig = nullptr;  // trampoline behind the place factory hook
+TakeFactoryFn g_takeFactoryOrig = nullptr;    // trampoline behind the take factory hook
+SwapFactoryFn g_swapFactoryOrig = nullptr;    // trampoline behind the swap factory hook
 SlotInfoPayloadFn g_slotInfoPayload = nullptr;
 StackNetIdFn g_stackNetId = nullptr;
 SetItemFn g_setItem = nullptr;
@@ -605,6 +636,99 @@ std::atomic<uint32_t> g_hookSeq{0};       // bumped by the response hook
 std::atomic<uint32_t> g_seenSeq{0};       // consumed by the tick hook
 std::atomic<int32_t> g_hookRequestId{0};
 std::atomic<int32_t> g_hookResult{0};
+
+// v9.2 calibration: the server answers our Place request with ERROR result=50 even while the
+// user's own screen is open and manual drags work. To learn which result byte a KNOWN-GOOD
+// vanilla request gets, the response hook publishes EVERY response entry (requestId + result)
+// into a lock-free ring, and the tick hook logs it on the game thread. It also stores the raw
+// 0x30 bytes of OUR entry so the log shows whether the entry carries anything besides
+// result/requestId. Network thread: atomic stores/loads only, exactly like g_hookSeq.
+constexpr uint32_t kRespRingSize = 32;    // power of two
+std::atomic<uint64_t> g_respRing[kRespRingSize];   // (uint64_t)(uint32_t)id << 8 | result
+std::atomic<uint32_t> g_respRingTotal{0};          // entries ever published
+uint32_t g_respRingSeen = 0;                       // tick hook only
+std::atomic<uint64_t> g_ownEntry[6];               // raw 0x30 bytes of our entry (qwords)
+std::atomic<uint32_t> g_ownEntrySeq{0};
+uint32_t g_ownEntrySeen = 0;                       // tick hook only
+
+// v9.2 calibration (vanilla request capture): our own Place gets ERROR result=50
+// (FailedToValidateDstSlot) while a manual drag in the vanilla UI works, so the three action
+// factories the game builds item-stack requests with (place 0xabb2934, take 0xabb29a0,
+// swap 0xabb2a0c) are hooked. Every call records its inputs (amount, src/dst SlotInfo) and
+// the built action (type @+8, hasSrc @+9, hasDst @+0xa, amount @+0xb, src SlotInfo @+0x10,
+// dst SlotInfo @+0x38 - all verified in the action ctor 0xab00834) into a lock-free ring;
+// the tick hook prints it on the game thread. Calls made by sendRequest itself are tagged
+// own=1. The factories run on the thread that builds the request (game/UI or this tick
+// hook), never on the network thread; every shared field is still a plain atomic.
+enum class FactoryKind : uint8_t { Place = 0, Take = 1, Swap = 2 };
+constexpr uint32_t kFactRingSize = 16;   // power of two
+constexpr size_t kFactWords = 24;        // qwords per record (see publishFactoryCall)
+std::atomic<uint64_t> g_factRing[kFactRingSize * kFactWords];
+std::atomic<uint32_t> g_factRingTotal{0};
+uint32_t g_factRingSeen = 0;             // tick hook only
+std::atomic<int> g_inOwnFactory{0};      // >0 while sendRequest calls the factory itself
+
+void publishFactoryCall(FactoryKind kind, const int32_t *amount, const SlotInfo *src,
+                        const SlotInfo *dst, const void *action) {
+  uint64_t w[kFactWords];
+  std::memset(w, 0, sizeof(w));
+  const uint64_t own = g_inOwnFactory.load(std::memory_order_relaxed) > 0 ? 1u : 0u;
+  w[0] = static_cast<uint64_t>(kind) | (own << 8);
+  w[1] = amount != nullptr ? static_cast<uint32_t>(*amount) : 0xffffffffffffffffull;
+  if (src != nullptr) std::memcpy(&w[2], src, sizeof(SlotInfo));  // 5 qwords
+  if (dst != nullptr) std::memcpy(&w[7], dst, sizeof(SlotInfo));  // 5 qwords
+  if (action != nullptr) {
+    const uint8_t *a = static_cast<const uint8_t *>(action);
+    w[12] = static_cast<uint64_t>(a[8]) | (static_cast<uint64_t>(a[9]) << 8) |
+            (static_cast<uint64_t>(a[10]) << 16) | (static_cast<uint64_t>(a[11]) << 24);
+    w[13] = reinterpret_cast<uintptr_t>(action);
+    std::memcpy(&w[14], a + 0x10, sizeof(SlotInfo));  // action src SlotInfo
+    std::memcpy(&w[19], a + 0x38, sizeof(SlotInfo));  // action dst SlotInfo
+  } else {
+    w[12] = 0xffffffffull;
+  }
+  const uint32_t slot = g_factRingTotal.load(std::memory_order_relaxed) % kFactRingSize;
+  for (size_t i = 0; i < kFactWords; ++i) {
+    g_factRing[slot * kFactWords + i].store(w[i], std::memory_order_relaxed);
+  }
+  g_factRingTotal.fetch_add(1, std::memory_order_release);
+}
+
+ActionSlot placeFactoryHook(const int32_t *amount, const SlotInfo *src, const SlotInfo *dst) {
+  if (g_placeFactoryOrig == nullptr) {
+    ActionSlot empty{nullptr};
+    return empty;
+  }
+  ActionSlot action = g_placeFactoryOrig(amount, src, dst);
+  if (g_enabled.load(std::memory_order_relaxed)) {
+    publishFactoryCall(FactoryKind::Place, amount, src, dst, action.action);
+  }
+  return action;
+}
+
+ActionSlot takeFactoryHook(const int32_t *amount, const SlotInfo *src, const SlotInfo *dst) {
+  if (g_takeFactoryOrig == nullptr) {
+    ActionSlot empty{nullptr};
+    return empty;
+  }
+  ActionSlot action = g_takeFactoryOrig(amount, src, dst);
+  if (g_enabled.load(std::memory_order_relaxed)) {
+    publishFactoryCall(FactoryKind::Take, amount, src, dst, action.action);
+  }
+  return action;
+}
+
+ActionSlot swapFactoryHook(const SlotInfo *src, const SlotInfo *dst) {
+  if (g_swapFactoryOrig == nullptr) {
+    ActionSlot empty{nullptr};
+    return empty;
+  }
+  ActionSlot action = g_swapFactoryOrig(src, dst);
+  if (g_enabled.load(std::memory_order_relaxed)) {
+    publishFactoryCall(FactoryKind::Swap, nullptr, src, dst, action.action);
+  }
+  return action;
+}
 
 uint64_t nowMs() {
   timespec ts;
@@ -838,7 +962,9 @@ SendOutcome sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
   // A totem always moves exactly one (stack size 1; count is a u8 @ +0x22).
   int32_t amount = plan.amount;
   ActionSlot action{nullptr};
+  g_inOwnFactory.fetch_add(1, std::memory_order_relaxed);
   action = g_placeFactory(&amount, &src, &dst);
+  g_inOwnFactory.fetch_sub(1, std::memory_order_relaxed);
   if (action.action == nullptr) {
     g_finish(&guard);
     failAttempt(now, "the place factory failed");
@@ -875,13 +1001,31 @@ SendOutcome sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
   g_mirror.srcSlot = plan.srcIndex;
   g_mirror.dstContainer = plan.dstContainer;
   g_mirror.dstSlot = plan.dstSlot;
-  LOGI("t=%llu Request #%d Place: src cid=%u slot=%u netId[var=%d val=0x%016" PRIx64
-       "] -> dst cid=%u slot=%u (srcIdx=%d srcCount=%u dstHotbar=%d)",
-       (unsigned long long)now, requestId, static_cast<unsigned>(src.containerId),
-       static_cast<unsigned>(src.slot), load<int32_t>(&src, 0x20),
-       load<uint64_t>(&src, 0x10), static_cast<unsigned>(dst.containerId),
-       static_cast<unsigned>(dst.slot), plan.srcIndex,
-       static_cast<unsigned>(load<uint8_t>(srcStack, kItemStackCount)), plan.dstHotbar);
+  // v9.2 calibration: dump BOTH SlotInfos the request carries (container/slot/rawId/hasValue,
+  // variant + payload as produced by g_slotInfoPayload) and the raw net-id tail of both
+  // stacks (the payload input: +0x00 first qword, +0x10 variant; g_stackNetId = stack+0x80).
+  const uint64_t srcPayLo = load<uint64_t>(&src, 0x10);
+  const uint64_t srcPayHi = load<uint64_t>(&src, 0x18);
+  const uint64_t dstPayLo = load<uint64_t>(&dst, 0x10);
+  const uint64_t dstPayHi = load<uint64_t>(&dst, 0x18);
+  const uint64_t srcNetV0 = load<uint64_t>(srcStack, kItemStackNetIdOffset);
+  const uint64_t dstNetV0 = load<uint64_t>(dstStack, kItemStackNetIdOffset);
+  const int32_t srcNetVar = load<int32_t>(srcStack, kItemStackNetIdOffset + 0x10);
+  const int32_t dstNetVar = load<int32_t>(dstStack, kItemStackNetIdOffset + 0x10);
+  LOGI("t=%llu Request #%d Place(amount=%d): src cid=%u slot=%u rawId=%d hasVal=%u var=%d"
+       " pay=%016llx%016llx netIn[var=%d v0=0x%016llx] cnt=%u -> dst cid=%u slot=%u rawId=%d"
+       " hasVal=%u var=%d pay=%016llx%016llx netIn[var=%d v0=0x%016llx] cnt=%u"
+       " (srcIdx=%d dstHotbar=%d)",
+       (unsigned long long)now, requestId, plan.amount,
+       static_cast<unsigned>(src.containerId), static_cast<unsigned>(src.slot), src.rawId,
+       static_cast<unsigned>(src.hasValue), src.variant, (unsigned long long)srcPayLo,
+       (unsigned long long)srcPayHi, srcNetVar, (unsigned long long)srcNetV0,
+       static_cast<unsigned>(load<uint8_t>(srcStack, kItemStackCount)),
+       static_cast<unsigned>(dst.containerId), static_cast<unsigned>(dst.slot), dst.rawId,
+       static_cast<unsigned>(dst.hasValue), dst.variant, (unsigned long long)dstPayLo,
+       (unsigned long long)dstPayHi, dstNetVar, (unsigned long long)dstNetV0,
+       static_cast<unsigned>(load<uint8_t>(dstStack, kItemStackCount)), plan.srcIndex,
+       plan.dstHotbar);
 
   // v5 port: do NOT drain the queue from here. The game drains it itself: LocalPlayer::tick
   // calls sendPending (0xaaf80dc) on [player+0x9e8] at 0x65416bc EVERY tick behind the
@@ -1099,6 +1243,30 @@ inline uint8_t containerTypeOf(uintptr_t model) {
   return load<uint8_t>(reinterpret_cast<const void *>(model), kContainerModelTypeOffset);
 }
 
+inline uint8_t containerIdOf(uintptr_t model) {
+  return load<uint8_t>(reinterpret_cast<const void *>(model), kContainerModelIdOffset);
+}
+
+// v9.2 calibration: the model that appears at [player+0x568] while the inventory is open has
+// type=0xff, not the HudContainerManagerModel type 0x1f, so log its vtable as an RVA from
+// the image base (known vptrs: Hud 0xe8954d0, Inventory 0xe895d40, Offhand 0xe891cb8,
+// Chest 0xe52bfd0). 0 = the vptr is not inside a loaded library.
+inline uintptr_t modelVtableRel(uintptr_t model) {
+  const uintptr_t vptr = heapVtableOf(reinterpret_cast<const void *>(model));
+  if (vptr == 0 || g_base == 0 || vptr < g_base) return 0;
+  return vptr - g_base;
+}
+
+// One-line SlotInfo dump for the calibration logs: containerId/slot/rawId/hasValue, variant
+// and the 16-byte payload as two 64-bit words.
+void formatSlotInfo(const SlotInfo &s, char *out, size_t size) {
+  std::snprintf(out, size, "cid=%u slot=%u rawId=%d hasVal=%u var=%d pay=%016llx%016llx",
+                static_cast<unsigned>(s.containerId), static_cast<unsigned>(s.slot), s.rawId,
+                static_cast<unsigned>(s.hasValue), s.variant,
+                static_cast<unsigned long long>(load<uint64_t>(&s, 0x10)),
+                static_cast<unsigned long long>(load<uint64_t>(&s, 0x18)));
+}
+
 // The manager is a heap object, so it is validated through its vtable (see heapVtableOf).
 // Every container model (Hud/Chest/...) inherits ContainerManagerModel without overriding
 // the id/type accessors: both vtables dump +0x10 -> 0xabd8c1c, +0x20 -> 0xabd8c2c.
@@ -1286,6 +1454,11 @@ void tickHook(void *self) {
         g_phase != RefillPhase::Scan || g_ownedManager != 0 || g_attemptActivation) {
       resetTransientState();
     }
+    // Calibration rings: drop whatever was recorded while the module is off so the next
+    // enable starts clean (no replay of stale factory calls or responses).
+    g_factRingSeen = g_factRingTotal.load(std::memory_order_acquire);
+    g_respRingSeen = g_respRingTotal.load(std::memory_order_acquire);
+    g_ownEntrySeen = g_ownEntrySeq.load(std::memory_order_acquire);
     return;
   }
   if (!g_initialized.load(std::memory_order_acquire)) return;
@@ -1307,6 +1480,80 @@ void tickHook(void *self) {
 
   // 2) Consume the latest response recorded by the response hook (only meaningful while a
   // request of ours is in flight; the AwaitingResponse phase below decides what to do).
+  // v9.2 calibration: first print every response entry the server sent since the last tick
+  // (including the responses to the user's own drags) and the raw bytes of our entry.
+  const uint32_t respTotal = g_respRingTotal.load(std::memory_order_acquire);
+  if (respTotal != g_respRingSeen) {
+    uint32_t start = g_respRingSeen;
+    if (respTotal - start > kRespRingSize) start = respTotal - kRespRingSize;
+    for (uint32_t k = start; k < respTotal; ++k) {
+      const uint64_t packed =
+          g_respRing[k % kRespRingSize].load(std::memory_order_relaxed);
+      LOGI("t=%llu response entry seen by the hook: requestId=%d result=%u",
+           (unsigned long long)now,
+           static_cast<int32_t>(static_cast<uint32_t>(packed >> 8)),
+           static_cast<unsigned>(packed & 0xffu));
+    }
+    g_respRingSeen = respTotal;
+  }
+  const uint32_t ownSeq = g_ownEntrySeq.load(std::memory_order_acquire);
+  if (ownSeq != g_ownEntrySeen) {
+    g_ownEntrySeen = ownSeq;
+    uint64_t q[6];
+    for (int i = 0; i < 6; ++i) q[i] = g_ownEntry[i].load(std::memory_order_relaxed);
+    LOGI("t=%llu our response entry raw[0x30]: %016llx %016llx %016llx %016llx %016llx %016llx",
+         (unsigned long long)now, (unsigned long long)q[0], (unsigned long long)q[1],
+         (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4],
+         (unsigned long long)q[5]);
+  }
+  // v9.2 calibration: print every action factory call recorded since the last tick (vanilla
+  // UI request building and our own Place, tagged own=1), input SlotInfos and the built action.
+  const uint32_t factTotal = g_factRingTotal.load(std::memory_order_acquire);
+  if (factTotal != g_factRingSeen) {
+    uint32_t start = g_factRingSeen;
+    if (factTotal - start > kFactRingSize) start = factTotal - kFactRingSize;
+    for (uint32_t k = start; k < factTotal; ++k) {
+      uint64_t w[kFactWords];
+      const uint32_t slot = k % kFactRingSize;
+      for (size_t i = 0; i < kFactWords; ++i) {
+        w[i] = g_factRing[slot * kFactWords + i].load(std::memory_order_relaxed);
+      }
+      const unsigned kind = static_cast<unsigned>(w[0] & 0xffu);
+      const unsigned own = static_cast<unsigned>((w[0] >> 8) & 0xffu);
+      const char *kindName =
+          kind == 0 ? "place" : (kind == 1 ? "take" : (kind == 2 ? "swap" : "unknown"));
+      SlotInfo inSrc{}, inDst{}, actSrc{}, actDst{};
+      std::memcpy(&inSrc, &w[2], sizeof(SlotInfo));
+      std::memcpy(&inDst, &w[7], sizeof(SlotInfo));
+      std::memcpy(&actSrc, &w[14], sizeof(SlotInfo));
+      std::memcpy(&actDst, &w[19], sizeof(SlotInfo));
+      char inSrcText[128], inDstText[128], actSrcText[128], actDstText[128];
+      char amountText[16];
+      formatSlotInfo(inSrc, inSrcText, sizeof(inSrcText));
+      formatSlotInfo(inDst, inDstText, sizeof(inDstText));
+      if (w[1] == 0xffffffffffffffffull) {
+        std::snprintf(amountText, sizeof(amountText), "n/a");
+      } else {
+        std::snprintf(amountText, sizeof(amountText), "%d",
+                      static_cast<int32_t>(static_cast<uint32_t>(w[1])));
+      }
+      if (w[12] == 0xffffffffull) {
+        LOGI("t=%llu factory call #%u %s own=%u: in[amount=%s src{%s} dst{%s}] -> action=NULL",
+             (unsigned long long)now, k, kindName, own, amountText, inSrcText, inDstText);
+        continue;
+      }
+      formatSlotInfo(actSrc, actSrcText, sizeof(actSrcText));
+      formatSlotInfo(actDst, actDstText, sizeof(actDstText));
+      LOGI("t=%llu factory call #%u %s own=%u: in[amount=%s src{%s} dst{%s}] -> action"
+           " 0x%llx type=%u hasSrc=%u hasDst=%u amount=%u src{%s} dst{%s}",
+           (unsigned long long)now, k, kindName, own, amountText, inSrcText, inDstText,
+           (unsigned long long)w[13], static_cast<unsigned>(w[12] & 0xffu),
+           static_cast<unsigned>((w[12] >> 8) & 0xffu),
+           static_cast<unsigned>((w[12] >> 16) & 0xffu),
+           static_cast<unsigned>((w[12] >> 24) & 0xffu), actSrcText, actDstText);
+    }
+    g_factRingSeen = factTotal;
+  }
   const uint32_t seq = g_hookSeq.load(std::memory_order_acquire);
   bool haveResponse = false;
   int32_t responseResult = 0;
@@ -1333,9 +1580,11 @@ void tickHook(void *self) {
     if (manager != 0) {
       // Any model that DOES appear here is not the player inventory (a race with a mount
       // or another UI): never touch it, never close it, never send into it.
-      LOGI("t=%llu container model 0x%" PRIxPTR " (type=0x%02x) appeared while opening the"
-           " inventory; it is not the player inventory screen - leaving it alone",
-           (unsigned long long)now, manager, containerTypeOf(manager));
+      LOGI("t=%llu container model 0x%" PRIxPTR " (vtable=base+0x%lx, cid=0x%02x,"
+           " type=0x%02x) appeared while opening the inventory; it is not the player"
+           " inventory screen - leaving it alone",
+           (unsigned long long)now, manager, static_cast<unsigned long>(modelVtableRel(manager)),
+           containerIdOf(manager), containerTypeOf(manager));
       g_weOpenedScreen = false;
       g_ownedManager = 0;
       g_stepDeadlineMs = 0;
@@ -1370,9 +1619,10 @@ void tickHook(void *self) {
     // container screen (mount/chest race): abandon without closing it.
     const uintptr_t manager = containerManagerOf(self);
     if (manager != 0) {
-      LOGI("t=%llu container model 0x%" PRIxPTR " (type=0x%02x) appeared while the inventory"
-           " was open - not ours; back to scan",
-           (unsigned long long)now, manager, containerTypeOf(manager));
+      LOGI("t=%llu container model 0x%" PRIxPTR " (vtable=base+0x%lx, cid=0x%02x,"
+           " type=0x%02x) appeared while the inventory was open - not ours; back to scan",
+           (unsigned long long)now, manager, static_cast<unsigned long>(modelVtableRel(manager)),
+           containerIdOf(manager), containerTypeOf(manager));
       g_weOpenedScreen = false;
       g_ownedManager = 0;
       g_containerTicks = 0;
@@ -1456,9 +1706,10 @@ void tickHook(void *self) {
     }
     const uintptr_t manager = containerManagerOf(self);
     if (manager != 0) {
-      LOGI("t=%llu container model 0x%" PRIxPTR " (type=0x%02x) appeared while the request"
-           " was in flight - not ours",
-           (unsigned long long)now, manager, containerTypeOf(manager));
+      LOGI("t=%llu container model 0x%" PRIxPTR " (vtable=base+0x%lx, cid=0x%02x,"
+           " type=0x%02x) appeared while the request was in flight - not ours",
+           (unsigned long long)now, manager, static_cast<unsigned long>(modelVtableRel(manager)),
+           containerIdOf(manager), containerTypeOf(manager));
       g_weOpenedScreen = false;
       g_ownedManager = 0;
     }
@@ -1586,8 +1837,10 @@ void tickHook(void *self) {
     // (EVIDENCE.md 16), so every model is a foreign container: never send into it and
     // never close it. The idle scan re-checks every kIdleScanMs; when it closes, the
     // refill proceeds (the activation window may have expired by then - accepted).
-    LOGI("t=%llu container screen open (manager=0x%" PRIxPTR ", type=0x%02x%s): waiting",
-         (unsigned long long)now, manager, containerTypeOf(manager),
+    LOGI("t=%llu container screen open (manager=0x%" PRIxPTR ", vtable=base+0x%lx,"
+         " cid=0x%02x, type=0x%02x%s): waiting",
+         (unsigned long long)now, manager, static_cast<unsigned long>(modelVtableRel(manager)),
+         containerIdOf(manager), containerTypeOf(manager),
          containerTypeOf(manager) == kInventoryContainerType ? ", hud model" : "");
     setStateAndLog(kStateForeign,
                    "A container screen other than the player inventory is open; waiting");
@@ -1663,7 +1916,6 @@ void actorEventHook(void *self, int eventId, int data) {
 // the game thread consumes the record on its next tick.
 void captureResponses(uintptr_t vec) {
   const int32_t want = g_inFlightId.load(std::memory_order_acquire);
-  if (want == 0) return;
   uintptr_t begin = 0;
   uintptr_t end = 0;
   std::memcpy(&begin, reinterpret_cast<const void *>(vec), sizeof(begin));
@@ -1678,15 +1930,26 @@ void captureResponses(uintptr_t vec) {
     int32_t id = 0;
     std::memcpy(&id, reinterpret_cast<const void *>(element + kResponseRequestIdOffset),
                 sizeof(id));
-    if (id != want) continue;
     uint8_t result = 0;
     std::memcpy(&result,
                 reinterpret_cast<const void *>(element + kResponseResultOffset),
                 sizeof(result));
+    // v9.2: publish every entry (even other requests') for the game-thread calibration log.
+    const uint64_t packed = (static_cast<uint64_t>(static_cast<uint32_t>(id)) << 8) |
+                            static_cast<uint64_t>(result);
+    const uint32_t slot = g_respRingTotal.load(std::memory_order_relaxed) % kRespRingSize;
+    g_respRing[slot].store(packed, std::memory_order_relaxed);
+    g_respRingTotal.fetch_add(1, std::memory_order_release);
+    if (want == 0 || id != want) continue;
+    for (size_t k = 0; k < 6; ++k) {
+      uint64_t q = 0;
+      std::memcpy(&q, reinterpret_cast<const void *>(element + k * 8), sizeof(q));
+      g_ownEntry[k].store(q, std::memory_order_relaxed);
+    }
+    g_ownEntrySeq.fetch_add(1, std::memory_order_release);
     g_hookRequestId.store(id, std::memory_order_relaxed);
     g_hookResult.store(result, std::memory_order_relaxed);
     g_hookSeq.fetch_add(1, std::memory_order_release);
-    return;
   }
 }
 
@@ -1765,6 +2028,10 @@ bool installHooks() {
       verifyHelper(kIsItemRva, kIsItemEntry, sizeof(kIsItemEntry), "isItem");
   const uintptr_t placeFactoryAddr = verifyHelper(
       kPlaceFactoryRva, kPlaceFactoryEntry, sizeof(kPlaceFactoryEntry), "place factory");
+  const uintptr_t takeFactoryAddr = verifyHelper(
+      kTakeFactoryRva, kTakeFactoryEntry, sizeof(kTakeFactoryEntry), "take factory");
+  const uintptr_t swapFactoryAddr = verifyHelper(
+      kSwapFactoryRva, kSwapFactoryEntry, sizeof(kSwapFactoryEntry), "swap factory");
   const uintptr_t payloadAddr =
       verifyHelper(kSlotInfoPayloadRva, kSlotInfoPayloadEntry,
                    sizeof(kSlotInfoPayloadEntry), "SlotInfo payload");
@@ -1808,7 +2075,8 @@ bool installHooks() {
       kCiSenderGetterRva, kCiSenderGetterEntry, sizeof(kCiSenderGetterEntry),
       "ClientInstance sender getter");
   if (responseAddr == 0 || getOffhandAddr == 0 || getSelectedAddr == 0 || isItemAddr == 0 ||
-      placeFactoryAddr == 0 || payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 ||
+      placeFactoryAddr == 0 || takeFactoryAddr == 0 || swapFactoryAddr == 0 ||
+      payloadAddr == 0 || netIdAddr == 0 || guardAddr == 0 ||
       finishAddr == 0 || addAddr == 0 || setItemAddr == 0 || setOffhandAddr == 0 ||
       stackAssignAddr == 0 || eventCtxGetterAddr == 0 || eventCtorAddr == 0 ||
       drainAddr == 0 || gate1Addr == 0 || gate2Addr == 0 || openInventoryAddr == 0 ||
@@ -1912,17 +2180,41 @@ bool installHooks() {
     LOGE("Failed to install handleItemStackResponse hook at 0x%" PRIxPTR, responseAddr);
     return false;
   }
+  // v9.2 calibration: capture the item-stack actions the game builds (own Place included).
+  if (pl::memory::hook(reinterpret_cast<void *>(placeFactoryAddr),
+                       reinterpret_cast<void *>(placeFactoryHook),
+                       reinterpret_cast<void **>(&g_placeFactoryOrig)) != 0 ||
+      g_placeFactoryOrig == nullptr) {
+    LOGE("Failed to install place factory hook at 0x%" PRIxPTR, placeFactoryAddr);
+    return false;
+  }
+  if (pl::memory::hook(reinterpret_cast<void *>(takeFactoryAddr),
+                       reinterpret_cast<void *>(takeFactoryHook),
+                       reinterpret_cast<void **>(&g_takeFactoryOrig)) != 0 ||
+      g_takeFactoryOrig == nullptr) {
+    LOGE("Failed to install take factory hook at 0x%" PRIxPTR, takeFactoryAddr);
+    return false;
+  }
+  if (pl::memory::hook(reinterpret_cast<void *>(swapFactoryAddr),
+                       reinterpret_cast<void *>(swapFactoryHook),
+                       reinterpret_cast<void **>(&g_swapFactoryOrig)) != 0 ||
+      g_swapFactoryOrig == nullptr) {
+    LOGE("Failed to install swap factory hook at 0x%" PRIxPTR, swapFactoryAddr);
+    return false;
+  }
 
-  LOGI("AutoTotem v7 hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
-       " response@0x%" PRIxPTR " helpers getOffhand=0x%" PRIxPTR
-       " getSelected=0x%" PRIxPTR " isItem=0x%" PRIxPTR " place=0x%" PRIxPTR
+  LOGI("AutoTotem v9.2 hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
+       " response@0x%" PRIxPTR " factories place=0x%" PRIxPTR " take=0x%" PRIxPTR
+       " swap=0x%" PRIxPTR " helpers getOffhand=0x%" PRIxPTR
+       " getSelected=0x%" PRIxPTR " isItem=0x%" PRIxPTR
        " guard=0x%" PRIxPTR " finish=0x%" PRIxPTR " add=0x%" PRIxPTR
        " setItem=0x%" PRIxPTR " setOffhand=0x%" PRIxPTR
        " payload=0x%" PRIxPTR " totemHash=0x%016" PRIx64
        " open=0x%" PRIxPTR " close=0x%" PRIxPTR " (LocalPlayer slot %zu)",
-       tickTarget, eventTarget, responseAddr, getOffhandAddr, getSelectedAddr, isItemAddr,
-       placeFactoryAddr, guardAddr, finishAddr, addAddr, setItemAddr, setOffhandAddr,
-       payloadAddr, kTotemHash, openInventoryAddr, closeInventoryAddr, kCloseVtableSlot);
+       tickTarget, eventTarget, responseAddr, placeFactoryAddr, takeFactoryAddr,
+       swapFactoryAddr, getOffhandAddr, getSelectedAddr, isItemAddr, guardAddr, finishAddr,
+       addAddr, setItemAddr, setOffhandAddr, payloadAddr, kTotemHash, openInventoryAddr,
+       closeInventoryAddr, kCloseVtableSlot);
   return true;
 }
 
