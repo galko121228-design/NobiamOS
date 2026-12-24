@@ -5,7 +5,7 @@
 - Binary: `libminecraftpe.so` (1.21.80, ELF RVA)
 - Notes: `docs/autototem/NOTES.md` (живой журнал), `docs/autototem/EVIDENCE.md` (доказательства)
 
-## Status: v9.3 (inventory screen = CraftingContainerManagerModel, vptr base+0xe895350, type 0xff; Place only while the inventory model is installed; direct-send path removed) WRITTEN, WAITING FOR CI + IN-GAME TEST
+## Status: v9.4 (hidden screen: the UI raise 0xac9dc8c is swallowed while the mod itself opens the inventory) WRITTEN, WAITING FOR CI + IN-GAME TEST
 - [x] Триггер CONFIRMED: LocalPlayer::handleActorEvent (slot 70, 0x654a460), 0x41; tick (slot 25,
       0x6540bf4) доказан (Level::tick 0xb4bdfe8 → vt[+0xc8]).
 - [x] Offhand getter CONFIRMED: 0xaf736fc; getSelected 0xac48f3c (флаг +0xb0 → EMPTY 0xecb0518);
@@ -234,14 +234,31 @@
         модель та же); ошибка/таймаут → closeOwnedInventory (свой) + failAttempt;
       * closeOwnedInventory: сообщение «container model changed since it was opened»;
         disable закрывает экран и при g_weOpenedScreen без модели.
-- [ ] CI для v9.3 + тест в игре: тотемы в инвентаре/хотбаре, offhand пуст; дать сработать;
-      ожидать в логе: `open: sending InteractPacket action 6` → `inventory screen opened by
-      the mod: model ... vtable=base+0xe895350, cid=0x.., type=0xff` → `inventory ready
-      (... ours=1 ...): sending the Place request` → `Response for request #N: OK` →
-      `closed the inventory screen we opened`; тотем в левой руке. Если снова ERROR —
-      прислать лог (result + строки Request/response).
-- [ ] Пункт 4 плана: не показывать экран, если открытие наше (обработчик ContainerOpen /
-      подавление UI-контроллера [player+0x578])
+- [x] CI для v9.3 (4146223, run 51552390870 — success) + тест в игре: ПОДТВЕРЖДЕНО
+      ПОЛЬЗОВАТЕЛЕМ — мод сам открывает инвентарь, тотем ставится в левую руку, экран
+      закрывается. Перенос работает.
+- [x] Пункт 4 плана: разобран механизм показа экрана (EVIDENCE §23) — установщик модели
+      0xac8bf1c СНАЧАЛА ставит модель в [player+0x568] и только ПОТОМ зовёт
+      0xac9dc8c(UI-контроллер [player+0x578], &пара), где [x1] = модель (при закрытии
+      0xac8bde8 модель уже обнулена → [x1]=0 → «спрятать»). ContainerClosePacket шлёт сам
+      close 0x65424ec (ctor пакета 0x8ebcd84 → [player+0x788]->vt[0x18]), независимо от UI
+      (доказательство: в логе v9.2 сервер выдал cid 0x03 при первом открытии и 0x04 при
+      втором — контейнер закрывался). Подавление UI не меняет пакеты для сервера.
+- [x] v9.4 написан:
+      * хук showScreenHook на 0xac9dc8c (entry-байты сверены, fail closed);
+      * g_suppressInventoryUi взводится в Scan прямо перед g_openInventory и гаснет
+        самопроизвольно в хуке при первом проглоченном raise ИНВЕНТАРНОЙ модели (только
+        isInventoryModel), на выходах Opening (модель/таймаут/чужая), в resetTransientState
+        и в disable-сбросе — зацикливание подавления исключено;
+      * чужая модель при взведённом флаге проходит насквозь (экран чужого контейнера
+        показывается), закрытие (null-модель) проходит насквозь;
+      * если raise не дошёл до хука, страховочный сброс флага в Opening при появлении
+        модели (в худшем случае экран мелькнёт — как в v9.3, не ошибка);
+      * лог: «container screen raise suppressed (inventory model 0x…): the inventory stays
+        hidden»; в open-логе добавлено «screen hidden».
+- [ ] CI для v9.4 + тест в игре: перенос работает как в v9.3, но экран инвентаря НЕ
+      мелькает; в логе есть «container screen raise suppressed»; пользовательский инвентарь
+      открывается как обычно (не подавляется), чужой сундук открывается как обычно.
 - [ ] Автокликер (ветка `autoclicker` от `autototem-rebuild`)
 
 ## Implementation summary
@@ -284,17 +301,15 @@
       we opened» (t=) → зеркальные записи; heartbeat 1 Гц «tick alive: screenGates=%d%d».
 
 ## Next
-1. Закоммитить v9.3 (вместе с AGENTS.md и docs), запушить `autototem-rebuild`, дождаться
-   Android CI (native core tests + APK).
+1. Закоммитить v9.4, запушить `autototem-rebuild`, дождаться Android CI.
 2. Пользователь: включить мод, тотемы в инвентаре/хотбаре, offhand пуст; дать сработать.
-   Ожидать: мод открывает экран → в логе модель `vtable=base+0xe895350, type=0xff` →
-   `Place` → `result=0` → тотем в левой руке → экран закрывается сам (только если его
-   открыл мод). Проверить также: (а) свой инвентарь, открытый вручную до срабатывания —
-   мод использует его и НЕ закрывает; (б) чужой сундук — мод ждёт (`container screen
-   open ... waiting`), ничего не шлёт. LOG → «Тотем» → «Копировать» → прислать лог.
-3. По логу: подтвердить `result=0` на наш Place при открытом экране. Если снова ERROR —
-   разобрать result и строки Request/response/factory call.
-4. После рабочего переноса — пункт 4 плана: скрыть мелькание экрана (не показывать экран,
-   если открытие наше).
-5. Затем ветка `autoclicker` (CPS 1..20 с разгоном, атака тем же путём, что и кнопка —
-   образец attackhook.cpp slot 112 swing).
+   Ожидаем: перенос как в v9.3 (тотем в левой руке), но экран инвентаря НЕ мелькает; в
+   логе: `open: sending InteractPacket action 6 (... screen hidden)` → `container screen
+   raise suppressed (inventory model 0x…)` → `inventory ready` → `Place` → `OK` → `closed
+   the inventory screen we opened`. Проверить также: свой ручной инвентарь открывается и
+   НЕ гасится модом (raise не подавляется — флаг не взведён); чужой сундук открывается
+   как обычно; disable посреди переноса не оставляет подавление.
+3. Если экран всё же мелькает или raise не подавился — прислать лог (есть ли строка
+   `container screen raise suppressed`, порядок строк).
+4. Затем ветка `autoclicker` от `autototem-rebuild` (CPS 1..20 с разгоном, атака тем же
+   путём, что и кнопка — образец attackhook.cpp slot 112 swing).

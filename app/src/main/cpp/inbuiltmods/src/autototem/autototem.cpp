@@ -52,6 +52,15 @@
 //   drain + UI controller notify through 0xac8bde8). A screen the USER opened (an inventory
 //   model already installed) is used as is, never opened or closed by the mod; any other
 //   model (chest/furnace/menu) is foreign: nothing is ever sent into it.
+//
+// v9.4 hidden screen: the UI raise the installer performs (0xac8bf1c installs the model at
+//   [player+0x568] first, then calls 0xac9dc8c(UI controller [player+0x578], &model)) is
+//   swallowed while the mod itself is opening the inventory, so the screen never flashes:
+//   g_suppressInventoryUi is armed right before the open and the showScreenHook disarms
+//   itself once it suppresses exactly one INVENTORY model raise. The server is unaffected
+//   (the packets are the same; ContainerClosePacket is sent by the close routine regardless
+//   of the UI). The close path calls 0xac9dc8c with a null model (passes through) and a
+//   foreign container that races the window still gets its screen shown.
 // v9 port of the working v5 mechanics: the request is only QUEUED in sendRequest - the
 //   game's own tick drains the queue (sendPending 0xaaf80dc at 0x65416bc, behind the
 //   screen gates, which stay 1; v9.2 log), which is the exact mechanism that made the
@@ -356,6 +365,22 @@ constexpr uint8_t kScreenGate2Entry[] = {
 // ---------------------------------------------------------------------------
 constexpr uintptr_t kOpenInventoryRva = 0x5ef60ac;    // inventory key handler
 constexpr uintptr_t kCloseInventoryRva = 0x65424ec;   // LocalPlayer::closeContainer (vt +0x700)
+// v9.4: the container-screen UI raise. The model installer 0xac8bf1c FIRST swaps the
+// model into [player+0x568] and only THEN calls 0xac9dc8c(UI controller [player+0x578],
+// &model) to show the screen; the close path 0xac8bde8 zeroes the model before calling
+// it (a null model = hide). So suppressing this call while the mod itself is opening the
+// inventory hides the screen flash without touching the server state: the close routine
+// 0x65424ec sends ContainerClosePacket (packet ctor 0x8ebcd84 -> [player+0x788] vt[0x18]
+// dispatch) regardless of the UI (proof: in the v9.2 log the server handed out cid 0x03
+// on the first open and 0x04 on the second - it closed the container after our close).
+// Only an inventory model (isInventoryModel) is ever suppressed, so a foreign container
+// that races the window still gets its screen shown.
+constexpr uintptr_t kShowScreenRva = 0xac9dc8c;        // show/hide container screen (UI)
+constexpr uint8_t kShowScreenEntry[] = {
+    0xfd, 0x7b, 0xbc, 0xa9, 0xfc, 0x5f, 0x01, 0xa9,
+    0xfd, 0x03, 0x00, 0x91, 0xf6, 0x57, 0x02, 0xa9,
+    0xf4, 0x4f, 0x03, 0xa9, 0xff, 0x03, 0x09, 0xd1,
+};
 constexpr uintptr_t kCiGetLocalPlayerRva = 0x5f0f440; // ClientInstance vt +0x108
 constexpr uintptr_t kCiSenderGetterRva = 0x5f2a594;   // ClientInstance vt +0xa48
 
@@ -538,6 +563,9 @@ using DrainFn = void (*)(void *mgr);
 using ScreenGateFn = int (*)(void *playerGateContext);
 using OpenInventoryFn = void (*)(void *clientInstance, int mode);  // 0x5ef60ac (inventory key)
 using CloseInventoryFn = void (*)(void *player);                    // 0x65424ec (vt +0x700)
+// v9.4: 0xac9dc8c(controller, &model) shows (non-null model) / hides (null model) the
+// container screen. x1 points at the shared_ptr-like pair whose first word is the model.
+using ShowScreenFn = void (*)(void *controller, void *const *model);
 
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_initialized{false};
@@ -568,6 +596,14 @@ ScreenGateFn g_screenGate1 = nullptr;
 ScreenGateFn g_screenGate2 = nullptr;
 OpenInventoryFn g_openInventory = nullptr;
 CloseInventoryFn g_closeInventory = nullptr;
+ShowScreenFn g_showScreenOrig = nullptr;   // trampoline behind the container screen hook
+// v9.4: armed by the tick hook right before g_openInventory and disarmed once the
+// inventory model appears (Opening hands over to ContainerWait), on any other exit from
+// Opening, or on a disable/reset. While armed, showScreenHook swallows the UI raise for
+// an INVENTORY model only. Atomic: the screen raise runs on the packet-handling thread,
+// the arm/disarm happens on the tick thread (they are usually the same, but the flag is
+// cheap).
+std::atomic<bool> g_suppressInventoryUi{false};
 uintptr_t g_base = 0;                  // image base of libminecraftpe.so (tickTarget - kTickRva)
 const void *g_emptyItem = nullptr;     // ItemStack::EMPTY_ITEM, constructed by static init
 uintptr_t g_itemStackVtable = 0;      // the vtable pointer of a constructed ItemStack
@@ -905,6 +941,7 @@ void resetTransientState() {
   g_stepDeadlineMs = 0;
   g_containerTicks = 0;
   g_attemptActivation = false;
+  g_suppressInventoryUi.store(false, std::memory_order_release);
 }
 
 SendOutcome sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
@@ -1337,6 +1374,29 @@ bool closeOwnedInventory(void *self, uint64_t now, const char *why) {
   return true;
 }
 
+// v9.4: hides the container screen raise while the mod itself opens the inventory (the
+// screen flash). The model is already installed at [player+0x568] by 0xac8bf1c BEFORE
+// this call, and the close routine 0x65424ec sends ContainerClosePacket regardless of
+// the UI, so swallowing the raise changes nothing for the server. Only an inventory
+// model while g_suppressInventoryUi is armed is suppressed: the close path calls this
+// with a null model (passes through) and a foreign container that races the window still
+// gets its screen.
+void showScreenHook(void *controller, void *const *model) {
+  if (g_suppressInventoryUi.load(std::memory_order_acquire) && model != nullptr) {
+    const uintptr_t shown = load<uintptr_t>(model, 0);
+    if (shown != 0 && isInventoryModel(shown)) {
+      g_suppressInventoryUi.store(false, std::memory_order_release);
+      LOGI("t=%llu container screen raise suppressed (inventory model 0x%" PRIxPTR
+           "): the inventory stays hidden",
+           (unsigned long long)nowMs(), shown);
+      return;
+    }
+  }
+  if (g_showScreenOrig != nullptr) {
+    g_showScreenOrig(controller, model);
+  }
+}
+
 // Validates the ClientInstance pointer from [player+0xc40] against the two vtable slots the
 // inventory key handler dereferences first (getLocalPlayer +0x108, sender +0xa48).
 // CI is a heap object, so it is validated through its vtable (see heapVtableOf).
@@ -1451,7 +1511,7 @@ void tickHook(void *self) {
         g_activationUntilMs.load(std::memory_order_relaxed) != 0 ||
         g_nextAllowedMs != 0 || g_retryCount != 0 || g_lastLoggedState != -1 ||
         g_phase != RefillPhase::Scan || g_ownedManager != 0 || g_weOpenedScreen ||
-        g_attemptActivation) {
+        g_attemptActivation || g_suppressInventoryUi.load(std::memory_order_relaxed)) {
       resetTransientState();
     }
     // Calibration rings: drop whatever was recorded while the module is off so the next
@@ -1580,6 +1640,10 @@ void tickHook(void *self) {
     if (manager != 0) {
       if (isInventoryModel(manager)) {
         g_ownedManager = manager;
+        // the raise hook disarms itself when it swallows the UI raise; this store is a
+        // safety net in case the raise never reached it (then the flag must not linger
+        // and eat a later user-opened screen)
+        g_suppressInventoryUi.store(false, std::memory_order_release);
         g_containerTicks = 0;
         g_stepDeadlineMs = now + kStepTimeoutMs;
         g_phase = RefillPhase::ContainerWait;
@@ -1600,6 +1664,7 @@ void tickHook(void *self) {
            containerIdOf(manager), containerTypeOf(manager));
       g_weOpenedScreen = false;
       g_ownedManager = 0;
+      g_suppressInventoryUi.store(false, std::memory_order_release);
       g_stepDeadlineMs = 0;
       g_containerTicks = 0;
       g_phase = RefillPhase::Scan;
@@ -1609,6 +1674,7 @@ void tickHook(void *self) {
       LOGE("t=%llu the inventory screen model did not appear within %llu ms after"
            " InteractPacket action 6",
            (unsigned long long)now, (unsigned long long)kStepTimeoutMs);
+      g_suppressInventoryUi.store(false, std::memory_order_release);
       closeOwnedInventory(self, now, "the inventory model did not appear");
       g_phase = RefillPhase::Scan;
       failAttempt(now, "the inventory screen did not appear");
@@ -1907,8 +1973,11 @@ void tickHook(void *self) {
   g_containerTicks = 0;
   g_stepDeadlineMs = now + kStepTimeoutMs;
   g_phase = RefillPhase::Opening;
+  // v9.4: swallow the UI raise that follows the ContainerOpenPacket, so the inventory
+  // never becomes visible (the model still installs; the server sees the same packets).
+  g_suppressInventoryUi.store(true, std::memory_order_release);
   LOGI("t=%llu open: sending InteractPacket action 6 (OpenInventory) through the inventory"
-       " key handler (ci=0x%" PRIxPTR ", player=0x%" PRIxPTR ")",
+       " key handler (ci=0x%" PRIxPTR ", player=0x%" PRIxPTR ", screen hidden)",
        (unsigned long long)now, ci, reinterpret_cast<uintptr_t>(self));
   g_openInventory(reinterpret_cast<void *>(ci), 0);
   setStateAndLog(kStateOpening, "Waiting for the opened inventory screen to settle");
@@ -2087,6 +2156,9 @@ bool installHooks() {
   const uintptr_t closeInventoryAddr = verifyHelper(
       kCloseInventoryRva, kCloseInventoryEntry, sizeof(kCloseInventoryEntry),
       "container close");
+  const uintptr_t showScreenAddr = verifyHelper(
+      kShowScreenRva, kShowScreenEntry, sizeof(kShowScreenEntry),
+      "container screen raise");
   const uintptr_t ciLocalPlayerAddr = verifyHelper(
       kCiGetLocalPlayerRva, kCiGetLocalPlayerEntry, sizeof(kCiGetLocalPlayerEntry),
       "ClientInstance getLocalPlayer");
@@ -2099,7 +2171,8 @@ bool installHooks() {
       finishAddr == 0 || addAddr == 0 || setItemAddr == 0 || setOffhandAddr == 0 ||
       stackAssignAddr == 0 || eventCtxGetterAddr == 0 || eventCtorAddr == 0 ||
       drainAddr == 0 || gate1Addr == 0 || gate2Addr == 0 || openInventoryAddr == 0 ||
-      closeInventoryAddr == 0 || ciLocalPlayerAddr == 0 || ciSenderAddr == 0) {
+      closeInventoryAddr == 0 || showScreenAddr == 0 || ciLocalPlayerAddr == 0 ||
+      ciSenderAddr == 0) {
     return false;
   }
   // The close routine must also be what the LocalPlayer vtable slot +0x700 points to:
@@ -2221,19 +2294,30 @@ bool installHooks() {
     LOGE("Failed to install swap factory hook at 0x%" PRIxPTR, swapFactoryAddr);
     return false;
   }
+  // v9.4: swallow the container-screen UI raise while the mod itself opens the inventory
+  // (hides the screen flash). The model at [player+0x568] installs BEFORE this call, and
+  // ContainerClosePacket goes out from the close routine regardless of the UI.
+  if (pl::memory::hook(reinterpret_cast<void *>(showScreenAddr),
+                       reinterpret_cast<void *>(showScreenHook),
+                       reinterpret_cast<void **>(&g_showScreenOrig)) != 0 ||
+      g_showScreenOrig == nullptr) {
+    LOGE("Failed to install container screen raise hook at 0x%" PRIxPTR, showScreenAddr);
+    return false;
+  }
 
-  LOGI("AutoTotem v9.2 hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
+  LOGI("AutoTotem v9.4 hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
        " response@0x%" PRIxPTR " factories place=0x%" PRIxPTR " take=0x%" PRIxPTR
-       " swap=0x%" PRIxPTR " helpers getOffhand=0x%" PRIxPTR
+       " swap=0x%" PRIxPTR " screenRaise=0x%" PRIxPTR
+       " helpers getOffhand=0x%" PRIxPTR
        " getSelected=0x%" PRIxPTR " isItem=0x%" PRIxPTR
        " guard=0x%" PRIxPTR " finish=0x%" PRIxPTR " add=0x%" PRIxPTR
        " setItem=0x%" PRIxPTR " setOffhand=0x%" PRIxPTR
        " payload=0x%" PRIxPTR " totemHash=0x%016" PRIx64
        " open=0x%" PRIxPTR " close=0x%" PRIxPTR " (LocalPlayer slot %zu)",
        tickTarget, eventTarget, responseAddr, placeFactoryAddr, takeFactoryAddr,
-       swapFactoryAddr, getOffhandAddr, getSelectedAddr, isItemAddr, guardAddr, finishAddr,
-       addAddr, setItemAddr, setOffhandAddr, payloadAddr, kTotemHash, openInventoryAddr,
-       closeInventoryAddr, kCloseVtableSlot);
+       swapFactoryAddr, showScreenAddr, getOffhandAddr, getSelectedAddr, isItemAddr,
+       guardAddr, finishAddr, addAddr, setItemAddr, setOffhandAddr, payloadAddr,
+       kTotemHash, openInventoryAddr, closeInventoryAddr, kCloseVtableSlot);
   return true;
 }
 
