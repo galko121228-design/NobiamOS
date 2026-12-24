@@ -50,6 +50,13 @@
 //   waited for that model, timed out and left the screen open. A screen the USER opened
 //   (inventory or any other container) is never opened or closed by the mod; into a
 //   foreign container (chest/furnace) nothing is ever sent.
+// v9 port of the working v5 mechanics: the request is only QUEUED in sendRequest - the
+//   game's own tick drains the queue (sendPending 0xaaf80dc at 0x65416bc, behind the
+//   screen gates) whenever a screen is open, which is the exact mechanism that made the
+//   totem appear in the hand in the v5 in-game tests; a manual drain is only a logged
+//   fallback after kDrainGraceTicks. After an accepted response the screen stays open
+//   kCloseDelayTicks more ticks so the gated tick refreshes the visible hand itself
+//   (cache +0xc70 + the render notification) before the mod closes the screen.
 //
 // Mirror fix (v3, kept as a guarded fallback): the slot infos of an ItemStackResponse are
 //   only applied to container models registered in the request context (mgr+0x38). With the
@@ -551,9 +558,14 @@ bool g_selectedTotemSeen = false;         // selected slot held a totem during t
 //                      inventory installs NO container model in 1.21.80 (EVIDENCE.md 16),
 //                      so a model appearing now is a foreign screen: leave it alone
 //   ContainerWait    - re-plan and send the Place request (a Busy send is retried until
-//                      the step deadline)
-//   AwaitingResponse - Place request in flight; wait for handleItemStackResponse, then
-//                      mirror and close the screen the mod raised (kStepTimeoutMs per step)
+//                      the step deadline). The request is only QUEUED here: the game's own
+//                      tick drains the queue (sendPending 0xaaf80dc at 0x65416bc) while a
+//                      screen is open - the v5 mechanism; a manual drain is only a
+//                      fallback after kDrainGraceTicks ticks
+//   AwaitingResponse - Place request in flight; wait for handleItemStackResponse. On OK:
+//                      mirror, then keep the screen open kCloseDelayTicks more ticks so
+//                      the gated tick refreshes the visible hand itself, and only then
+//                      close the screen the mod raised (kStepTimeoutMs per step)
 // Only a screen raised by the mod itself (g_weOpenedScreen) is ever closed by the mod
 // (LocalPlayer vt[0x700] = 0x65424ec). A user-opened screen is never opened or closed.
 enum class RefillPhase : uint8_t {
@@ -567,6 +579,9 @@ RefillPhase g_phase = RefillPhase::Scan;
 uintptr_t g_ownedManager = 0;   // container model recorded when the mod opened its screen
                                  // (0 for the player inventory: it installs no model)
 bool g_weOpenedScreen = false;  // the mod raised the current inventory screen itself
+int g_closeTicks = 0;           // ticks left before the mod closes its screen after an
+                                // accepted transfer (v5 port: let the gated tick render)
+int g_drainWaitTicks = 0;       // ticks the queued request has waited for the gated drain
 int g_directTimeouts = 0;       // consecutive FAILED direct sends (server error or response
                                 // timeout) while a screen the mod did not raise was open;
                                 // after kMaxDirectTimeouts the screen gates are no longer
@@ -751,6 +766,8 @@ void resetTransientState() {
   g_phase = RefillPhase::Scan;
   g_ownedManager = 0;
   g_weOpenedScreen = false;
+  g_closeTicks = 0;
+  g_drainWaitTicks = 0;
   g_directTimeouts = 0;
   g_stepDeadlineMs = 0;
   g_containerTicks = 0;
@@ -848,6 +865,7 @@ SendOutcome sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
   g_inFlightId.store(requestId, std::memory_order_release);
   g_inFlightDeadlineMs = now + kStepTimeoutMs;
   g_nextAllowedMs = now + kCooldownMs;
+  g_drainWaitTicks = 0;
   g_lastLoggedState = 4;
   // Remember both ends of the move: once the server accepts the request, the client-side
   // mirror has to reflect them itself (see applyMirror).
@@ -865,18 +883,14 @@ SendOutcome sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
        static_cast<unsigned>(dst.slot), plan.srcIndex,
        static_cast<unsigned>(load<uint8_t>(srcStack, kItemStackCount)), plan.dstHotbar);
 
-  // The game only drains the outgoing queue (mgr+0x68) from screen-gated paths:
-  // LocalPlayer::tick calls sendPending at 0x65416bc BEHIND the screen gates at
-  // 0x6540c50/0xc5c (and a container-close event drains too). With no screen open the
-  // queued request would sit unsent forever - exactly the "totem only appears after I
-  // open the inventory" symptom. Vanilla never queues requests with a closed screen, so
-  // only this mod hits the case: drain immediately. sendPending drops the queue when
-  // mgr+8 == 0, but that flag was validated at the top of this function.
-  if (g_drain != nullptr) {
-    g_drain(reinterpret_cast<void *>(mgr));
-    LOGI("t=%llu request #%d drained to the server (the gated tick drain did not run)",
-         (unsigned long long)now, requestId);
-  }
+  // v5 port: do NOT drain the queue from here. The game drains it itself: LocalPlayer::tick
+  // calls sendPending (0xaaf80dc) on [player+0x9e8] at 0x65416bc EVERY tick behind the
+  // screen gates, and this request is only queued while a screen is open, so the gated
+  // tick sends it within the same tick. That is exactly the mechanism of the working v5
+  // in-game tests (the totem appeared in the hand with the inventory screen open); the
+  // manual drain added in v6 was for the closed-screen case, where the server rejects
+  // inventory requests anyway. AwaitingResponse watches the queue and falls back to a
+  // manual drain only if the gated tick has not drained it in kDrainGraceTicks ticks.
   return SendOutcome::Sent;
 }
 
@@ -1040,7 +1054,17 @@ constexpr int kStateOpening = 20;
 constexpr int kStateSettling = 21;
 constexpr int kStateForeign = 22;
 constexpr int kStateNoClient = 23;
+constexpr int kStateHandoff = 24;   // OK received; waiting out the close delay
+constexpr int kStateQueued = 25;    // request queued; waiting for the gated tick's drain
 constexpr int kContainerSettleTicks = 3;  // ticks to let the opened inventory settle
+// v5 port: after an accepted transfer the screen stays open this many extra ticks so the
+// game's own tick block (behind the screen gates) refreshes the visible-hand cache and
+// fires the render notification - the mechanism that made the totem appear in the hand in
+// the working v5 tests - before the mod closes the screen it raised.
+constexpr int kCloseDelayTicks = 3;
+// The gated tick should drain the queued request within the same tick; if it has not
+// happened after this many ticks, drain manually (v6 fallback, logged for diagnosis).
+constexpr int kDrainGraceTicks = 5;
 // Direct sends (a screen was already open, not raised by the mod) that timed out this many
 // times in a row mean the screen gates report a screen that is not there: stop trusting
 // them and raise the inventory through the key handler instead.
@@ -1438,9 +1462,14 @@ void tickHook(void *self) {
       if (responseResult == 0) {
         LOGI("t=%llu Response for request #%d: OK", (unsigned long long)now, responseId);
         applyMirror(self);
-        closeOwnedInventory(self, now, "the server accepted the request");
-        succeed(now);
-        g_phase = RefillPhase::Scan;
+        // v5 port: do not close the screen instantly. While the inventory screen is up,
+        // the game's own tick block (behind the screen gates) refreshes the visible-hand
+        // cache from the offhand slot and fires the render notification - that is exactly
+        // how the totem appeared in the hand in the working v5 tests. Keep the screen open
+        // kCloseDelayTicks more ticks so that block runs, then close.
+        g_closeTicks = kCloseDelayTicks;
+        g_stepDeadlineMs = now + kStepTimeoutMs;
+        return;
       } else {
         LOGE("t=%llu Response for request #%d: ERROR result=%d", (unsigned long long)now,
              responseId, responseResult);
@@ -1454,6 +1483,40 @@ void tickHook(void *self) {
         g_phase = RefillPhase::Scan;
       }
       return;
+    }
+    // The transfer succeeded; count down the close delay. The gated tick gets
+    // kCloseDelayTicks ticks to update the visible hand itself while the screen is
+    // still open (the v5 render path), then the mod closes the screen it raised.
+    if (g_closeTicks > 0) {
+      g_closeTicks--;
+      if (g_closeTicks == 0) {
+        closeOwnedInventory(self, now, "the transfer is complete");
+        succeed(now);
+        g_phase = RefillPhase::Scan;
+      } else {
+        setStateAndLog(kStateHandoff, "Transfer accepted; the tick is updating the hand");
+      }
+      return;
+    }
+    // v5 port: watch the outgoing queue (mgr+0x68). The gated tick drains it while the
+    // screen is open; if it has not happened after kDrainGraceTicks ticks, drain it
+    // manually (the v6 fallback) - logged, so the next in-game test shows whether the
+    // game's own drain ran.
+    const uintptr_t pendingMgr = load<uintptr_t>(self, kPlayerItemStackNetManager);
+    if (pendingMgr != 0 &&
+        load<uintptr_t>(reinterpret_cast<const void *>(pendingMgr), kMgrQueue) != 0) {
+      g_drainWaitTicks++;
+      if (g_drainWaitTicks >= kDrainGraceTicks) {
+        if (g_drain != nullptr) {
+          g_drain(reinterpret_cast<void *>(pendingMgr));
+          if (g_drainWaitTicks == kDrainGraceTicks) {
+            LOGI("t=%llu request #%d still queued after %d ticks: drained manually",
+                 (unsigned long long)now, inFlight, kDrainGraceTicks);
+          }
+        }
+      } else {
+        setStateAndLog(kStateQueued, "Request queued; waiting for the tick to drain it");
+      }
     }
     if (now > g_stepDeadlineMs) {
       LOGE("t=%llu no ItemStackResponse for request #%d within %llu ms",
