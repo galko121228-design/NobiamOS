@@ -906,6 +906,54 @@ SendOutcome sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
 // Fail closed: every pointer is re-validated, the destination is only filled while it is
 // still Empty (exactly what the Place action required) and the source is only cleared
 // while it still mirrors the totem.
+// v9: the visible-hand refresh, replicating the tick's gated block (0x65411d0..0x6541230):
+// copy the current offhand stack into the hand cache (Player+0xc70) through
+// ItemStack::operator= 0xb9dd710 and fire the container-changed notification
+// (ctor 0x8e9a3c4, containerId 0x77) through the listener [player+0x788]->vt[0x18].
+// Copying the cache alone does NOT update the rendered hand (proven by v3); the
+// notification is what re-renders it - and this exact pair worked in the v5 in-game
+// tests. Safe to call at any time: it only acts when the offhand slot already holds a
+// totem, and it fixes the rendered hand no matter WHO wrote the offhand (the game's
+// response application through the registered Hud model, or our mirror) and no matter
+// whether the tick's own gated block ran for this screen.
+bool refreshVisibleHand(void *self) {
+  if (g_getOffhand == nullptr || g_stackAssign == nullptr) return false;
+  const void *fresh = g_getOffhand(self);
+  if (fresh == nullptr || classifyStack(fresh, false).kind != autototem::StackKind::Totem) {
+    return false;
+  }
+  g_stackAssign(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(self) +
+                                         kOffhandCacheOffset),
+                fresh);
+  LOGI("Refreshed the offhand hand cache from the inventory");
+  if (g_eventCtxGetter == nullptr || g_eventCtor == nullptr) return true;
+  void *listener = load<void *>(self, kPlayerEventListener);
+  // The listener is a heap object: validate it through its vtable (heapVtableOf), not
+  // isReadable (dl_iterate_phdr only covers the loaded libraries, never the heap).
+  const uintptr_t listenerVtable = heapVtableOf(listener);
+  if (listenerVtable == 0) {
+    LOGE("Offhand notify skipped: the player event listener is missing");
+    return true;
+  }
+  const EventDispatchFn dispatch =
+      load<EventDispatchFn>(reinterpret_cast<const void *>(listenerVtable),
+                            kEventListenerDispatchSlot);
+  if (dispatch == nullptr || !isExecutable(reinterpret_cast<const void *>(dispatch))) {
+    LOGE("Offhand notify skipped: the listener dispatch slot is invalid");
+    return true;
+  }
+  void *ctx = g_eventCtxGetter(self);
+  if (ctx == nullptr) {
+    LOGE("Offhand notify skipped: the event context is missing");
+    return true;
+  }
+  alignas(16) uint8_t event[kEventBufferSize];
+  g_eventCtor(event, ctx, fresh, 1, 0, kOffhandEventContainerId);
+  dispatch(listener, event);
+  LOGI("Fired the offhand container-changed notification");
+  return true;
+}
+
 void applyMirror(void *self) {
   const MirrorApply mirror = g_mirror;
   g_mirror = MirrorApply{};
@@ -934,8 +982,14 @@ void applyMirror(void *self) {
   const void *src = reinterpret_cast<const void *>(
       begin + static_cast<size_t>(mirror.srcSlot) * kItemStackStride);
   if (classifyStack(src, false).kind != autototem::StackKind::Totem) {
-    // The source slot no longer mirrors the moved totem (already synced or replaced): leave.
-    LOGI("Source slot %d no longer mirrors a totem; nothing to mirror", mirror.srcSlot);
+    // The game already applied the response itself: with the inventory screen open the
+    // Hud model is registered in the request context, so the slot-infos were applied to
+    // the client inventory (no phantom). The visible hand is still ours to fix - the
+    // tick's own cache block may not run for this screen - so refresh the hand from the
+    // now-filled offhand directly.
+    LOGI("Source slot %d no longer mirrors a totem; the game applied the response",
+         mirror.srcSlot);
+    if (mirror.dstContainer == autototem::kContainerOffhand) refreshVisibleHand(self);
     return;
   }
 
@@ -989,61 +1043,11 @@ void applyMirror(void *self) {
   g_setItem(reinterpret_cast<void *>(mirror.inventory), mirror.srcSlot, empty);
   LOGI("Cleared the ghost totem from the client-side source slot %d", mirror.srcSlot);
 
-  // 3) Offhand case only: refresh the visible-hand cache (Player+0xc70) with the stack
-  // that is now in the inventory. LocalPlayer::tick maintains this cache itself
-  // (0x65411d0: compare getOffhandSlot with the cache via operator!=, copy on change
-  // through ItemStack::operator= 0xb9dd710, then notify), but that block is only reached
-  // behind screen-presence gates at 0x6540c50/0xc5c - with no screen open it is skipped
-  // entirely (exit to 0x65417bc), so the cache would stay stale until the inventory is
-  // opened. Step 4 below fires the same notification the tick block sends right
-  // after the copy.
-  const void *fresh = nullptr;
-  if (mirror.dstContainer == autototem::kContainerOffhand && g_stackAssign != nullptr) {
-    fresh = g_getOffhand(self);
-    if (fresh != nullptr) {
-      g_stackAssign(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(self) +
-                                             kOffhandCacheOffset),
-                    fresh);
-      LOGI("Refreshed the offhand hand cache from the inventory");
-    }
-  }
-
-  // 4) Offhand case only: fire the container-changed notification the tick block sends
-  // right after updating the cache (0x65411fc..0x6541230):
-  //   ctx   = 0xaf62f68(player);
-  //   event = 0x8e9a3c4(&buf, ctx, offhandStack, /*w3*/ 1, /*w4*/ 0, /*w5*/ 0x77);
-  //   [player+0x788]->vtable[0x18](&event);
-  // Copying the cache alone does NOT update the rendered hand (proven by v3: the totem
-  // only appeared after the inventory was opened); this notification is what makes the
-  // hand re-render immediately. The tick does not run a destructor on the event after
-  // the dispatch (0x6541234 immediately overwrites the stack slot), so neither do we.
-  // Fail closed: the listener, its vtable and the dispatch pointer are validated first.
-  if (mirror.dstContainer == autototem::kContainerOffhand && fresh != nullptr &&
-      g_eventCtxGetter != nullptr && g_eventCtor != nullptr) {
-    void *listener = load<void *>(self, kPlayerEventListener);
-    // The listener is a heap object: validate it through its vtable (heapVtableOf), not
-    // isReadable (dl_iterate_phdr only covers the loaded libraries, never the heap).
-    const uintptr_t listenerVtable = heapVtableOf(listener);
-    if (listenerVtable == 0) {
-      LOGE("Offhand notify skipped: the player event listener is missing");
-      return;
-    }
-    const EventDispatchFn dispatch =
-        load<EventDispatchFn>(reinterpret_cast<const void *>(listenerVtable),
-                              kEventListenerDispatchSlot);
-    if (dispatch == nullptr || !isExecutable(reinterpret_cast<const void *>(dispatch))) {
-      LOGE("Offhand notify skipped: the listener dispatch slot is invalid");
-      return;
-    }
-    void *ctx = g_eventCtxGetter(self);
-    if (ctx == nullptr) {
-      LOGE("Offhand notify skipped: the event context is missing");
-      return;
-    }
-    alignas(16) uint8_t event[kEventBufferSize];
-    g_eventCtor(event, ctx, fresh, 1, 0, kOffhandEventContainerId);
-    dispatch(listener, event);
-    LOGI("Fired the offhand container-changed notification");
+  // 3) + 4) Offhand case only: refresh the visible-hand cache (Player+0xc70) and fire
+  // the container-changed notification the tick block sends right after the copy - see
+  // refreshVisibleHand above for the full rationale (validated by the v5 in-game tests).
+  if (mirror.dstContainer == autototem::kContainerOffhand) {
+    refreshVisibleHand(self);
   }
 }
 
@@ -1488,6 +1492,11 @@ void tickHook(void *self) {
     // kCloseDelayTicks ticks to update the visible hand itself while the screen is
     // still open (the v5 render path), then the mod closes the screen it raised.
     if (g_closeTicks > 0) {
+      // v9.1: self-heal the visible hand on every countdown tick - if the offhand holds
+      // a totem, make the hand render it even when the tick's own gated block did not run
+      // for the mod-raised screen (refreshVisibleHand only acts on a totem in the offhand,
+      // and never touches a hand holding something else).
+      refreshVisibleHand(self);
       g_closeTicks--;
       if (g_closeTicks == 0) {
         closeOwnedInventory(self, now, "the transfer is complete");
