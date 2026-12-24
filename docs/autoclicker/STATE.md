@@ -49,7 +49,7 @@
   (никем не хукается), тик — по vtable-данным (раньше entry-байты тика).
 - CI vtable данные: +0x108/+0xa48 (валидация CI) и +0x618/+0xa10/+0xa18 (путь клика).
 
-## Статус: v2 написана, ожидает CI и теста в игре
+## Статус: v2 собрана (CI green), ожидает теста в игре
 
 - [x] Реверс: рецепт 0x5efa1c8..0x5efa20c (BL на 0x5efd0b4 подтверждён дизассемблером);
       0x5efd0b4 читает action id только из *x1 (671 инстр., см. EVIDENCE §2);
@@ -64,7 +64,8 @@
       `InbuiltOverlayManager.updateHud` + сброс в setResumed(false); onPause → disarm;
       `MinecraftActivity.applyAutoClickerPreference` не дизармит при простом resume.
 - [x] Статические проверки (check_autoclicker.py): баланс скобок, non-ASCII — ok.
-- [ ] CI собрать (ветка `autoclicker`, GitHub Actions).
+- [x] CI собрал APK (ветка `autoclicker`, коммит e777d55; правка после первого
+      падения: effectively-final локали в setRange-лямбде).
 - [ ] Тест в игре (см. «Критерии приёмки» ниже). До подтверждения — «работает» НЕ писать.
 
 ## Критерии приёмки (тест в игре)
