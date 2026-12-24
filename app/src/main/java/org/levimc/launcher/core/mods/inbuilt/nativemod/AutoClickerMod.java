@@ -116,9 +116,11 @@ public final class AutoClickerMod {
         int min = clampCps(manager.getAutoClickerMinCps());
         int max = clampCps(manager.getAutoClickerMaxCps());
         if (max < min) max = min;
-        minCps = min;
-        maxCps = max;
-        runNative(() -> nativeSetRange(min, max), "setRange");
+        final int safeMin = min;
+        final int safeMax = max;
+        minCps = safeMin;
+        maxCps = safeMax;
+        runNative(() -> nativeSetRange(safeMin, safeMax), "setRange");
     }
 
     /** Resynchronises the click counter baseline (a CPS view just became active). */
