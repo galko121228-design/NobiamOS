@@ -207,6 +207,24 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
+     * NoRender hooks the fog render pass (RVA 0x7459ea4) and the effect queries
+     * {@code Mob::hasEffect} / {@code Mob::getEffect} (RVA 0xaf65ca4 / 0xaf65d1c;
+     * ids 9/15/30 answer "no effect" while enabled). The addresses and the full
+     * entry prefixes were verified against 1.21.80 only, so the native module
+     * must stay off everywhere else and fail closed instead of guessing.
+     */
+    public static boolean hasNoRenderProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasNoRenderProfile() {
+        return hasNoRenderProfile(currentVersion);
+    }
+
+    /**
      * The nametag icon hooks {@code HudNameTagRenderer::render} (vtable slot 17) and resolves the
      * {@code LocalPlayer} primary vtable through its RTTI typeinfo to detect the local player.
      * The vtable slot, the render prologue and the RTTI layout were verified against 1.21.80

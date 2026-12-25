@@ -26,6 +26,7 @@ import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoTotemMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FpsMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NametagMod
+import org.levimc.launcher.core.mods.inbuilt.nativemod.NoRenderMod
 import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds
 import org.levimc.launcher.core.mods.inbuilt.overlay.InbuiltOverlayManager
@@ -175,6 +176,7 @@ class MinecraftActivity : MainActivity() {
     private fun stopInbuiltModServices() {
         FullbrightMod.setEnabled(false)
         AutoTotemMod.setEnabled(false)
+        NoRenderMod.setEnabled(false)
         AutoClickerMod.setArmed(false)
         overlayManager?.hideAllOverlays()
         overlayManager = null
@@ -210,6 +212,7 @@ class MinecraftActivity : MainActivity() {
         applyFullbrightPreference()
         applyAutoTotemPreference()
         applyAutoClickerPreference()
+        applyNoRenderPreference()
         ensureNametag()
         if (InbuiltModManager.getInstance(this).isModMenuEnabled) {
             if (overlayManager == null) startInbuiltModServices()
@@ -231,6 +234,14 @@ class MinecraftActivity : MainActivity() {
         val enabled = manager.isModMenuEnabled &&
             manager.resolveInbuiltModEnabled(ModIds.FULLBRIGHT, false)
         FullbrightMod.setEnabled(enabled)
+    }
+
+    fun applyNoRenderPreference() {
+        if (isFinishing || isDestroyed) return
+        val manager = InbuiltModManager.getInstance(this)
+        val enabled = manager.isModMenuEnabled &&
+            manager.resolveInbuiltModEnabled(ModIds.NO_RENDER, false)
+        NoRenderMod.setEnabled(enabled)
     }
 
     fun applyAutoTotemPreference() {
@@ -409,6 +420,7 @@ class MinecraftActivity : MainActivity() {
         fpsUnlock.setEnabled(false, mSurfaceView?.holder)
         FullbrightMod.setEnabled(false)
         AutoTotemMod.setEnabled(false)
+        NoRenderMod.setEnabled(false)
         // Stop the Auto Clicker completely while the game is not in the
         // foreground: disarm (runtime, fail closed) - the gate also drops via
         // setResumed(false) below.

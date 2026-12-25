@@ -19,6 +19,7 @@ add_library(inbuiltmods SHARED
     src/attackhook/attackhook.cpp
     src/autototem/autototem.cpp
     src/autoclicker/autoclicker.cpp
+    src/norender/norender.cpp
 )
 
 target_include_directories(inbuiltmods PRIVATE 

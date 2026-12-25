@@ -83,6 +83,9 @@ public final class InbuiltModuleProvider {
         mods.add(create(activity, manager, overlayManager, ModIds.AUTO_CLICKER,
                 R.string.inbuilt_mod_autoclicker, R.string.inbuilt_mod_autoclicker_desc,
                 groupName));
+        mods.add(create(activity, manager, overlayManager, ModIds.NO_RENDER,
+                R.string.inbuilt_mod_norender, R.string.inbuilt_mod_norender_desc,
+                groupName));
         mods.add(create(activity, manager, overlayManager, ModIds.FPS_UNLOCK,
                 R.string.inbuilt_mod_fps_unlock, R.string.inbuilt_mod_fps_unlock_desc,
                 groupName));
@@ -126,7 +129,7 @@ public final class InbuiltModuleProvider {
                                                               String modId) {
         List<UnifiedMod.ConfigEntry> configs = new ArrayList<>();
         if (!ModIds.FPS_UNLOCK.equals(modId) && !ModIds.FULLBRIGHT.equals(modId)
-                && !ModIds.AUTO_TOTEM.equals(modId)) {
+                && !ModIds.AUTO_TOTEM.equals(modId) && !ModIds.NO_RENDER.equals(modId)) {
             configs.add(config(CFG_OVERLAY_SIZE,
                     context.getString(R.string.mod_config_overlay_button_size_dp),
                     UnifiedMod.ConfigType.SLIDER_INT,
