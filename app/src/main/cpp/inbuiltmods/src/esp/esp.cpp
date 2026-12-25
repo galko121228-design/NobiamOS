@@ -242,7 +242,7 @@ bool isRemotePlayer(uintptr_t actor) {
     static std::mutex logMutex;
     static std::array<std::string, 8> logged;
     std::lock_guard<std::mutex> lock(logMutex);
-    for (const std::string &seen : logged) {
+    for (std::string &seen : logged) {
         if (seen == typeName) {
             return false;
         }
