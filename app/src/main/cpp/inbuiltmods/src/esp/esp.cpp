@@ -57,6 +57,8 @@
 
 #include "pl/Gloss.h"
 #include "pl/memory/Hook.hpp"
+#include "pl/memory/Signature.hpp"
+#include "pl/memory/Vtable.hpp"
 
 #define LOG_TAG "LeviEsp"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
