@@ -183,6 +183,30 @@ constexpr uintptr_t kScreenGate1Rva = 0xc40b27c;    // LocalPlayer::tick screen 
 constexpr uintptr_t kScreenGate2Rva = 0xc3d2e94;    // screen gate #2 (hash 0x9557c713)
 constexpr uintptr_t kEmptyItemRva = 0xecb0518;   // ItemStack::EMPTY_ITEM (runtime-constructed)
 constexpr uintptr_t kItemStackVtableRva = 0xe982d28; // vtable stored by the ItemStack copy ctor
+// v9.6 legacy Normal InventoryTransaction path (used when mgr+8 == 0, i.e. the server runs
+// with EnableItemStackNetManager=false). LocalPlayer+0x9a0 is the embedded
+// InventoryTransactionManager; 0xba5ea48 adds an InventoryAction (deep-copied into the pending
+// TransactionData at +0x8, auto-sent once balanced), 0xba5ecc0 flushes, 0x53473f4 destroys the
+// stack-built action, 0xaf736f4(player, stack) is the local offhand equip setter the vanilla
+// legacy setOffhandSlot 0xac9c694 calls after its action.
+constexpr uintptr_t kLegacyAddActionRva = 0xba5ea48;
+constexpr uintptr_t kLegacyFlushRva = 0xba5ecc0;
+constexpr uintptr_t kInvActionDtorRva = 0x53473f4;
+constexpr uintptr_t kActionStackCopyRva = 0xb9d10c0;
+constexpr uintptr_t kActionStateCopyRva = 0xb9f8378;
+constexpr uintptr_t kLocalOffhandSetRva = 0xaf736f4;
+constexpr size_t kLtmOffset = 0x9a0;             // LocalPlayer embedded InventoryTransactionManager
+constexpr size_t kLtmPendingOffset = 0x08;       // pending TransactionData*
+constexpr size_t kLegacyActionSize = 0x1e0;
+constexpr size_t kLegacyActionCidOffset = 0x04;
+constexpr size_t kLegacyActionSlotOffset = 0x0c;
+constexpr size_t kLegacyActionBeforeStack = 0x10;
+constexpr size_t kLegacyActionAfterStack = 0x60;
+constexpr size_t kLegacyActionBeforeState = 0xb0;
+constexpr size_t kLegacyActionAfterState = 0x148;
+constexpr uint8_t kLegacyCidInventory = 0x00;
+constexpr uint8_t kLegacyCidOffhand = 0x77;
+constexpr uint8_t kLegacyOffhandSlot = 1;         // 0xac7aec4/0xac7be70 encode offhand as 0x77/1
 
 // Global pointer slot -> static HashedString("minecraft:totem_of_undying") and
 // static HashedString("minecraft:shield"); both are sanity-checked by hash at runtime.
@@ -336,6 +360,54 @@ constexpr uint8_t kEventCtorEntry[] = {
     0xff, 0x83, 0x02, 0xd1, 0xfd, 0x7b, 0x06, 0xa9,
     0xfd, 0x83, 0x01, 0x91, 0xf8, 0x5f, 0x07, 0xa9,
     0xf6, 0x57, 0x08, 0xa9, 0xf4, 0x4f, 0x09, 0xa9,
+};
+
+// Legacy ActionStackCopy 0xb9d10c0 (ItemStack copy into the 0x50 action stack block):
+// sub sp,sp,#0x40; stp x29,x30,[sp,#0x10]; add x29,sp,#0x10; str x27,[sp,#0x18];
+// str x26,[sp,#0x30]; stp x24,x23,[sp,#0x40]
+constexpr uint8_t kActionStackCopyEntry[] = {
+    0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x02, 0xa9,
+    0xfd, 0x83, 0x00, 0x91, 0xfb, 0x1b, 0x00, 0xf9,
+    0xfa, 0x67, 0x04, 0xa9, 0xf8, 0x5f, 0x05, 0xa9,
+    0xf6, 0x57, 0x06, 0xa9, 0xf4, 0x4f, 0x07, 0xa9,
+};
+// Legacy ActionStateCopy 0xb9f8378 (ItemStack state into the 0x98 action state block):
+// stp x29,x30,[sp,#-0x30]!; str x21,[sp,#0x10]; mov x29,sp; stp x20,x19,[sp,#0x20];
+// mov x21,x1; mov x19,x0; bl -0x180; adrp x8,#...
+constexpr uint8_t kActionStateCopyEntry[] = {
+    0xfd, 0x7b, 0xbd, 0xa9, 0xf5, 0x0b, 0x00, 0xf9,
+    0xfd, 0x03, 0x00, 0x91, 0xf4, 0x4f, 0x02, 0xa9,
+    0xf5, 0x03, 0x01, 0xaa, 0xf3, 0x03, 0x00, 0xaa,
+    0x70, 0xfe, 0xff, 0x97, 0x48, 0x7c, 0x01, 0xd0,
+};
+// Legacy addAction 0xba5ea48(ltm, action, flag): stp x29,x30,[sp,#-0x30]!; str x21,[sp,#0x10];
+// mov x29,sp; stp x20,x19,[sp,#0x20]; mov x19,x0; ldr x0,[x0]; mov w20,w2; mov x21,x1
+constexpr uint8_t kLegacyAddActionEntry[] = {
+    0xfd, 0x7b, 0xbd, 0xa9, 0xf5, 0x0b, 0x00, 0xf9,
+    0xfd, 0x03, 0x00, 0x91, 0xf4, 0x4f, 0x02, 0xa9,
+    0xf3, 0x03, 0x00, 0xaa, 0x00, 0x00, 0x40, 0xf9,
+    0xf4, 0x03, 0x02, 0x2a, 0xf5, 0x03, 0x01, 0xaa,
+};
+// Legacy flush 0xba5ecc0(ltm): stp x29,x30,[sp,#-0x20]!; stp x20,x19,[sp,#0x10];
+// mov x29,sp; mov x19,x0; ldr x0,[x0,#8]; cbz x0,+...; str xzr,[x19,#8] ...
+constexpr uint8_t kLegacyFlushEntry[] = {
+    0xfd, 0x7b, 0xbe, 0xa9, 0xf4, 0x4f, 0x01, 0xa9,
+    0xfd, 0x03, 0x00, 0x91, 0xf3, 0x03, 0x00, 0xaa,
+    0x00, 0x04, 0x40, 0xf9, 0x40, 0x03, 0x00, 0xb4,
+};
+// InventoryAction dtor 0x53473f4(action): sub sp,sp,#0x70; stp x29,x30,[sp,#0x10];
+// add x29,sp,#0x10; str x24,[sp,#0x20]; stp x22,x21,[sp,#0x30]; stp x20,x19,[sp,#0x40]
+constexpr uint8_t kInvActionDtorEntry[] = {
+    0xff, 0xc3, 0x01, 0xd1, 0xfd, 0x7b, 0x03, 0xa9,
+    0xfd, 0xc3, 0x00, 0x91, 0xf8, 0x5f, 0x04, 0xa9,
+    0xf6, 0x57, 0x05, 0xa9, 0xf4, 0x4f, 0x06, 0xa9,
+    0x55, 0xd0, 0x3b, 0xd5, 0x09, 0xc1, 0x04, 0xb0,
+};
+// Local offhand setter 0xaf736f4(player, stack): mov w2,#1; b 0xaf732e0
+// (the local equip path vanilla Player::setOffhandSlot 0xac9c694 calls after its legacy action;
+// 0xaf732e0 ends in PlayerInventory vt[0x68](slot=1, stack) plus the equip events).
+constexpr uint8_t kLocalOffhandSetEntry[] = {
+    0x22, 0x00, 0x80, 0x52, 0xfa, 0xfe, 0xff, 0x17,
 };
 
 // sendPending 0xaaf80dc: sub sp,sp,#0x90; stp x29,x30,[sp,#0x50]; add x29,sp,#0x50;
@@ -616,6 +688,12 @@ using CloseInventoryFn = void (*)(void *player);                    // 0x65424ec
 // v9.4: 0xac9dc8c(controller, &model) shows (non-null model) / hides (null model) the
 // container screen. x1 points at the shared_ptr-like pair whose first word is the model.
 using ShowScreenFn = void (*)(void *controller, void *const *model);
+using LegacyAddActionFn = void (*)(void *ltm, const void *action, int32_t flag);
+using LegacyFlushFn = void (*)(void *ltm);
+using InvActionDtorFn = void (*)(void *action);
+using ActionStackCopyFn = void (*)(void *dst, const void *srcStack);
+using ActionStateCopyFn = void (*)(void *dst, const void *srcStack);
+using LocalOffhandSetFn = void (*)(void *player, const void *stack);
 
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_initialized{false};
@@ -647,6 +725,12 @@ ScreenGateFn g_screenGate2 = nullptr;
 OpenInventoryFn g_openInventory = nullptr;
 CloseInventoryFn g_closeInventory = nullptr;
 ShowScreenFn g_showScreenOrig = nullptr;   // trampoline behind the container screen hook
+LegacyAddActionFn g_legacyAddAction = nullptr;
+LegacyFlushFn g_legacyFlush = nullptr;
+InvActionDtorFn g_invActionDtor = nullptr;
+ActionStackCopyFn g_actionStackCopy = nullptr;
+ActionStateCopyFn g_actionStateCopy = nullptr;
+LocalOffhandSetFn g_localOffhandSet = nullptr;
 // v9.5 hidden open: g_containerOpenOrig is the trampoline behind the ContainerOpen event
 // hook (0x6751a7c); g_closePacketCtor builds a stack ContainerClosePacket for the hidden
 // close (the vanilla close cannot be used there - it reads the windowId from the container
@@ -758,6 +842,11 @@ int g_drainWaitTicks = 0;       // ticks the queued request has waited for the g
 uint64_t g_stepDeadlineMs = 0;
 int g_containerTicks = 0;
 bool g_attemptActivation = false;  // current attempt started inside an activation window
+// v9.6 legacy Normal InventoryTransaction (mgr+8 == 0) bookkeeping: game-thread only.
+bool g_legacyInFlight = false;     // a legacy transaction was sent and awaits confirmation
+bool g_legacyMirrored = false;     // the local mirror was already applied as a prediction
+int g_legacyWaitTicks = 0;         // ticks waited for the server's own slot update
+constexpr int kLegacyPredictTicks = 3;  // wait this many ticks before predicting locally
 
 // The source and destination of the last sent Place request, for the client-side mirror fix
 // (see applyMirror). Game-thread only, like the rest of the transient state.
@@ -981,6 +1070,9 @@ void failAttempt(uint64_t now, const char *why) {
   g_lastFailMs = now;
   ++g_retryCount;
   g_inFlightId.store(0, std::memory_order_release);
+  g_legacyInFlight = false;
+  g_legacyMirrored = false;
+  g_legacyWaitTicks = 0;
   if (g_retryCount > kMaxRetries) {
     g_activationUntilMs.store(0, std::memory_order_relaxed);
     g_attemptActivation = false;
@@ -1004,6 +1096,9 @@ void failAttempt(uint64_t now, const char *why) {
 
 void succeed(uint64_t now) {
   g_inFlightId.store(0, std::memory_order_release);
+  g_legacyInFlight = false;
+  g_legacyMirrored = false;
+  g_legacyWaitTicks = 0;
   g_retryCount = 0;
   g_activationUntilMs.store(0, std::memory_order_relaxed);
   g_selectedTotemSeen = false;
@@ -1015,6 +1110,9 @@ void succeed(uint64_t now) {
 // while the game keeps ticking).
 void resetTransientState() {
   g_inFlightId.store(0, std::memory_order_release);
+  g_legacyInFlight = false;
+  g_legacyMirrored = false;
+  g_legacyWaitTicks = 0;
   g_activationUntilMs.store(0, std::memory_order_relaxed);
   g_inFlightDeadlineMs = 0;
   g_retryCount = 0;
@@ -1040,6 +1138,137 @@ void resetTransientState() {
   g_hiddenWindowId = 0;
 }
 
+// v9.6 legacy Normal InventoryTransaction (mgr+8 == 0): builds one InventoryAction per touched
+// slot (before/after ItemStacks, cid/slot) and feeds them through the embedded
+// InventoryTransactionManager at LocalPlayer+0x9a0 exactly like the vanilla legacy paths
+// 0xac7aec4 / 0xac7be70 / 0xac9c694 do. 0xba5ea48(ltm, action, 0) deep-copies the action into
+// the pending TransactionData and auto-sends it through player vt[0x728] as soon as the
+// transaction balances; 0xba5ecc0 is the explicit flush. Returns Busy (no retry counted) when
+// the local state is not what the plan expects, Failed when the transaction could not be sent.
+void fillLegacyAction(uint8_t *action, uint8_t containerId, uint32_t slot,
+                      const void *beforeStack, const void *afterStack) {
+  std::memset(action, 0, kLegacyActionSize);
+  action[kLegacyActionCidOffset] = containerId;
+  std::memcpy(action + kLegacyActionSlotOffset, &slot, sizeof(slot));
+  g_actionStackCopy(action + kLegacyActionBeforeStack, beforeStack);
+  g_actionStackCopy(action + kLegacyActionAfterStack, afterStack);
+  g_actionStateCopy(action + kLegacyActionBeforeState, beforeStack);
+  g_actionStateCopy(action + kLegacyActionAfterState, afterStack);
+}
+
+SendOutcome sendLegacyTransaction(void *self, uint64_t now, const autototem::Plan &plan,
+                                  uintptr_t itemsBegin, const void *offhand,
+                                  uintptr_t playerInv) {
+  if (g_legacyAddAction == nullptr || g_legacyFlush == nullptr ||
+      g_invActionDtor == nullptr || g_actionStackCopy == nullptr ||
+      g_actionStateCopy == nullptr || g_emptyItem == nullptr) {
+    setStateAndLog(5, "Legacy InventoryTransaction helpers are not installed");
+    return SendOutcome::Busy;
+  }
+  void *ltm = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(self) + kLtmOffset);
+  const uintptr_t owner = load<uintptr_t>(ltm, 0);
+  if (owner != reinterpret_cast<uintptr_t>(self)) {
+    LOGE("t=%llu legacy transaction skipped: the transaction manager owner 0x%" PRIxPTR
+         " does not match the player", (unsigned long long)now, owner);
+    setStateAndLog(5, "Legacy transaction manager is not bound to the player");
+    return SendOutcome::Busy;
+  }
+  if (load<uintptr_t>(ltm, kLtmPendingOffset) != 0) {
+    LOGE("t=%llu legacy transaction skipped: a pending TransactionData is still queued",
+         (unsigned long long)now);
+    setStateAndLog(5, "A legacy transaction is still pending");
+    return SendOutcome::Busy;
+  }
+  if (itemsBegin == 0 || offhand == nullptr ||
+      plan.srcIndex < 0 || plan.srcIndex >= autototem::kInventorySlots) {
+    setStateAndLog(5, "Legacy transaction source is unavailable");
+    return SendOutcome::Busy;
+  }
+  const void *srcStack = reinterpret_cast<const void *>(
+      itemsBegin + static_cast<size_t>(plan.srcIndex) * kItemStackStride);
+  if (classifyStack(srcStack, false).kind != autototem::StackKind::Totem) {
+    LOGE("t=%llu legacy transaction skipped: source slot %d no longer holds a totem",
+         (unsigned long long)now, plan.srcIndex);
+    setStateAndLog(5, "Legacy transaction source changed");
+    return SendOutcome::Busy;
+  }
+  uint8_t dstCid = kLegacyCidInventory;
+  uint32_t dstSlot = 0;
+  const void *dstStack = nullptr;
+  if (plan.dstContainer == autototem::kContainerOffhand) {
+    dstCid = kLegacyCidOffhand;
+    dstSlot = kLegacyOffhandSlot;
+    dstStack = offhand;
+    if (classifyStack(dstStack, false).kind != autototem::StackKind::Empty) {
+      LOGE("t=%llu legacy transaction skipped: the offhand is not empty any more",
+           (unsigned long long)now);
+      setStateAndLog(5, "Legacy transaction destination changed");
+      return SendOutcome::Busy;
+    }
+  } else if (plan.dstContainer == autototem::kContainerHotbar) {
+    dstCid = kLegacyCidInventory;
+    dstSlot = static_cast<uint32_t>(plan.dstSlot);
+    if (plan.dstSlot < 0 || plan.dstSlot >= autototem::kHotbarSlots ||
+        plan.dstSlot == plan.srcIndex) {
+      setStateAndLog(5, "Legacy transaction destination slot is invalid");
+      return SendOutcome::Busy;
+    }
+    dstStack = reinterpret_cast<const void *>(itemsBegin +
+                                              static_cast<size_t>(plan.dstSlot) * kItemStackStride);
+    if (classifyStack(dstStack, false).kind != autototem::StackKind::Empty) {
+      LOGE("t=%llu legacy transaction skipped: hotbar slot %d is not empty any more",
+           (unsigned long long)now, plan.dstSlot);
+      setStateAndLog(5, "Legacy transaction destination changed");
+      return SendOutcome::Busy;
+    }
+  } else {
+    setStateAndLog(5, "Legacy transaction destination container is unsupported");
+    return SendOutcome::Busy;
+  }
+
+  alignas(16) uint8_t takeAction[kLegacyActionSize];
+  alignas(16) uint8_t placeAction[kLegacyActionSize];
+  // (1) Source: the totem leaves slot srcIndex (before = totem stack, after = EMPTY_ITEM).
+  fillLegacyAction(takeAction, kLegacyCidInventory,
+                   static_cast<uint32_t>(plan.srcIndex), srcStack, g_emptyItem);
+  // (2) Destination: the totem arrives (before = empty stack, after = the totem stack).
+  fillLegacyAction(placeAction, dstCid, dstSlot, dstStack, srcStack);
+
+  g_legacyAddAction(ltm, takeAction, 0);
+  g_invActionDtor(takeAction);
+  g_legacyAddAction(ltm, placeAction, 0);
+  g_invActionDtor(placeAction);
+  g_legacyFlush(ltm);
+
+  const uintptr_t pending = load<uintptr_t>(ltm, kLtmPendingOffset);
+  LOGI("t=%llu legacy Normal tx: take cid=0 slot=%d -> %s cid=0x%02x slot=%u"
+       " (dstHotbar=%d, pending=0x%" PRIxPTR ")",
+       (unsigned long long)now, plan.srcIndex,
+       plan.dstContainer == autototem::kContainerOffhand ? "offhand" : "hotbar",
+       static_cast<unsigned>(dstCid), static_cast<unsigned>(dstSlot), plan.dstHotbar, pending);
+  if (pending != 0) {
+    LOGE("t=%llu legacy Normal tx was not balanced/sent: TransactionData is still pending",
+         (unsigned long long)now);
+    failAttempt(now, "the legacy transaction was not sent");
+    return SendOutcome::Failed;
+  }
+
+  g_inFlightId.store(0, std::memory_order_release);
+  g_legacyInFlight = true;
+  g_legacyMirrored = false;
+  g_legacyWaitTicks = 0;
+  g_nextAllowedMs = now + kCooldownMs;
+  g_drainWaitTicks = 0;
+  g_lastLoggedState = 4;
+  g_mirror.playerInv = playerInv;
+  g_mirror.inventory =
+      load<uintptr_t>(reinterpret_cast<const void *>(playerInv), kPlayerInventoryContainer);
+  g_mirror.srcSlot = plan.srcIndex;
+  g_mirror.dstContainer = plan.dstContainer;
+  g_mirror.dstSlot = plan.dstSlot;
+  return SendOutcome::Sent;
+}
+
 SendOutcome sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
                         uintptr_t itemsBegin, const void *offhand, uintptr_t playerInv) {
   const uintptr_t mgr = load<uintptr_t>(self, kPlayerItemStackNetManager);
@@ -1050,8 +1279,10 @@ SendOutcome sendRequest(void *self, uint64_t now, const autototem::Plan &plan,
   // 0xaaf3bb0 (vtable+0x10) = ldrb w0,[x0,#8] ; ret. sendPending (0xaaf80dc) tests this byte
   // through the vtable and drops the outgoing queue when it is zero.
   if (load<uint8_t>(reinterpret_cast<const void *>(mgr), kMgrSendFlag) == 0) {
-    setStateAndLog(5, "ItemStackNetManagerClient cannot send requests (flag +8 is off)");
-    return SendOutcome::Busy;
+    // v9.6: ItemStackNetManagerClient is disabled (server runs EnableItemStackNetManager=false):
+    // ItemStackRequest can never leave the client (sendPending drops the queue), so use the
+    // legacy Normal InventoryTransaction path instead.
+    return sendLegacyTransaction(self, now, plan, itemsBegin, offhand, playerInv);
   }
   if (load<uintptr_t>(reinterpret_cast<const void *>(mgr), kMgrCurrentRequest) != 0) {
     setStateAndLog(7, "A request is already open");
@@ -1298,6 +1529,15 @@ void applyMirror(void *self) {
           load<uint8_t>(reinterpret_cast<const void *>(mgr), kMgrSendFlag) != 0) {
         g_setOffhand(self, src);
         LOGI("Mirrored the totem from slot %d into the offhand slot", mirror.srcSlot);
+      } else if (mgr != 0 &&
+                 load<uint8_t>(reinterpret_cast<const void *>(mgr), kMgrSendFlag) == 0 &&
+                 g_localOffhandSet != nullptr) {
+        // v9.6 legacy mode: LocalPlayer::setOffhandSlot would build ANOTHER legacy action;
+        // call the local equip setter 0xaf736f4 that vanilla calls right after its action
+        // (0xac9c694 -> 0xac9c754): it writes PlayerInventory slot 1 and fires the equip events.
+        g_localOffhandSet(self, src);
+        LOGI("Mirrored the totem from slot %d into the offhand slot (legacy local setter)",
+             mirror.srcSlot);
       } else {
         LOGE("Offhand mirror skipped: the manager flag is off or the setter is missing");
         return;  // the source is not cleared if the destination could not be filled
@@ -1698,7 +1938,7 @@ void tickHook(void *self) {
     if (g_hiddenMode && g_hiddenOpened) {
       sendHiddenClose(self, g_hiddenWindowId, nowMs(), "the module was disabled");
     }
-    if (g_inFlightId.load(std::memory_order_relaxed) != 0 ||
+    if (g_inFlightId.load(std::memory_order_relaxed) != 0 || g_legacyInFlight ||
         g_activationUntilMs.load(std::memory_order_relaxed) != 0 ||
         g_nextAllowedMs != 0 || g_retryCount != 0 || g_lastLoggedState != -1 ||
         g_phase != RefillPhase::Scan || g_ownedManager != 0 || g_weOpenedScreen ||
@@ -2118,6 +2358,94 @@ void tickHook(void *self) {
   }
 
   if (g_phase == RefillPhase::AwaitingResponse) {
+    // v9.6 legacy Normal transaction: there is no ItemStackResponse / g_inFlightId. The server
+    // either updates the offhand slot itself (legacy ContainerSetSlot) or, like the vanilla
+    // legacy client, the client predicts the move locally (applyMirror). Wait
+    // kLegacyPredictTicks for a server update, then mirror locally; afterwards watch the
+    // offhand: if the server rolls it back (rejection correction) the attempt fails and is
+    // retried; if it holds the totem until the step deadline the transfer succeeded.
+    if (g_legacyInFlight) {
+      const void *offNow = g_getOffhand != nullptr ? g_getOffhand(self) : nullptr;
+      const autototem::StackKind offKind =
+          offNow != nullptr ? classifyStack(offNow, false).kind : autototem::StackKind::Empty;
+      if (!g_legacyMirrored) {
+        if (offKind == autototem::StackKind::Totem) {
+          LOGI("t=%llu legacy transfer confirmed by the offhand slot update",
+               (unsigned long long)now);
+          applyMirror(self);  // destination already applied -> clears the source + refreshes hand
+          refreshVisibleHand(self);
+          g_legacyInFlight = false;
+          if (g_hiddenMode) {
+            sendHiddenClose(self, g_hiddenWindowId, now, "the legacy transfer is complete");
+            clearHiddenOpen(false);
+          } else {
+            closeOwnedInventory(self, now, "the legacy transfer is complete");
+          }
+          succeed(now);
+          g_phase = RefillPhase::Scan;
+          return;
+        }
+        if (g_legacyWaitTicks < kLegacyPredictTicks && now <= g_stepDeadlineMs) {
+          ++g_legacyWaitTicks;
+          setStateAndLog(2, "Waiting for the server slot update (legacy transaction)");
+          return;
+        }
+        LOGI("t=%llu no server slot update after %d ticks: applying the local legacy mirror",
+             (unsigned long long)now, g_legacyWaitTicks);
+        applyMirror(self);
+        refreshVisibleHand(self);
+        g_legacyMirrored = true;
+        const void *after = g_getOffhand != nullptr ? g_getOffhand(self) : nullptr;
+        const autototem::StackKind afterKind =
+            after != nullptr ? classifyStack(after, false).kind : autototem::StackKind::Empty;
+        LOGI("t=%llu legacy mirror result: offhand kind=%u", (unsigned long long)now,
+             static_cast<unsigned>(afterKind));
+        if (afterKind != autototem::StackKind::Totem) {
+          LOGE("t=%llu the legacy local mirror did not fill the offhand",
+               (unsigned long long)now);
+          if (g_hiddenMode) {
+            sendHiddenClose(self, g_hiddenWindowId, now, "the legacy mirror failed");
+            clearHiddenOpen(false);
+          } else {
+            closeOwnedInventory(self, now, "the legacy mirror failed");
+          }
+          failAttempt(now, "the legacy local mirror did not fill the offhand");
+          g_phase = RefillPhase::Scan;
+          return;
+        }
+        return;  // watch the slot until the step deadline / a server rollback
+      }
+      if (offKind != autototem::StackKind::Totem) {
+        LOGE("t=%llu the server rolled the legacy transfer back (offhand kind=%u)",
+             (unsigned long long)now, static_cast<unsigned>(offKind));
+        if (g_hiddenMode) {
+          sendHiddenClose(self, g_hiddenWindowId, now, "the server rolled the legacy transfer back");
+          clearHiddenOpen(false);
+        } else {
+          closeOwnedInventory(self, now, "the server rolled the legacy transfer back");
+        }
+        failAttempt(now, "the server rolled the legacy transfer back");
+        g_phase = RefillPhase::Scan;
+        return;
+      }
+      if (now > g_stepDeadlineMs) {
+        LOGI("t=%llu legacy transfer accepted (offhand holds a totem for the whole window)",
+             (unsigned long long)now);
+        refreshVisibleHand(self);
+        g_legacyInFlight = false;
+        if (g_hiddenMode) {
+          sendHiddenClose(self, g_hiddenWindowId, now, "the legacy transfer is complete");
+          clearHiddenOpen(false);
+        } else {
+          closeOwnedInventory(self, now, "the legacy transfer is complete");
+        }
+        succeed(now);
+        g_phase = RefillPhase::Scan;
+        return;
+      }
+      setStateAndLog(2, "Waiting to confirm the legacy transaction");
+      return;
+    }
     const int32_t inFlight = g_inFlightId.load(std::memory_order_relaxed);
     if (inFlight == 0) {
       // Defensive: the request id was cleared outside this phase.
@@ -2598,6 +2926,23 @@ bool installHooks() {
   const uintptr_t closePacketCtorAddr = verifyHelper(
       kClosePacketCtorRva, kClosePacketCtorEntry, sizeof(kClosePacketCtorEntry),
       "close packet ctor");
+  const uintptr_t legacyAddAddr = verifyHelper(
+      kLegacyAddActionRva, kLegacyAddActionEntry, sizeof(kLegacyAddActionEntry),
+      "legacy addAction");
+  const uintptr_t legacyFlushAddr = verifyHelper(
+      kLegacyFlushRva, kLegacyFlushEntry, sizeof(kLegacyFlushEntry), "legacy flush");
+  const uintptr_t invActionDtorAddr = verifyHelper(
+      kInvActionDtorRva, kInvActionDtorEntry, sizeof(kInvActionDtorEntry),
+      "InventoryAction dtor");
+  const uintptr_t actionStackCopyAddr = verifyHelper(
+      kActionStackCopyRva, kActionStackCopyEntry, sizeof(kActionStackCopyEntry),
+      "action stack copy");
+  const uintptr_t actionStateCopyAddr = verifyHelper(
+      kActionStateCopyRva, kActionStateCopyEntry, sizeof(kActionStateCopyEntry),
+      "action state copy");
+  const uintptr_t localOffhandSetAddr = verifyHelper(
+      kLocalOffhandSetRva, kLocalOffhandSetEntry, sizeof(kLocalOffhandSetEntry),
+      "local offhand setter");
   // ClientInstance vtable layout: slots +0x108 (getLocalPlayer) and +0xa48
   // (sender) must hold the verified 1.21.80 targets. Verified through the
   // vtable contents - inline hooks rewrite function entries, never vtable
@@ -2622,7 +2967,9 @@ bool installHooks() {
       stackAssignAddr == 0 || eventCtxGetterAddr == 0 || eventCtorAddr == 0 ||
       drainAddr == 0 || gate1Addr == 0 || gate2Addr == 0 || openInventoryAddr == 0 ||
       closeInventoryAddr == 0 || showScreenAddr == 0 || containerOpenAddr == 0 ||
-      closePacketCtorAddr == 0) {
+      closePacketCtorAddr == 0 || legacyAddAddr == 0 || legacyFlushAddr == 0 ||
+      invActionDtorAddr == 0 || actionStackCopyAddr == 0 || actionStateCopyAddr == 0 ||
+      localOffhandSetAddr == 0) {
     return false;
   }
   // The close routine must also be what the LocalPlayer vtable slot +0x700 points to:
@@ -2697,6 +3044,12 @@ bool installHooks() {
   g_openInventory = reinterpret_cast<OpenInventoryFn>(openInventoryAddr);
   g_closeInventory = reinterpret_cast<CloseInventoryFn>(closeInventoryAddr);
   g_closePacketCtor = reinterpret_cast<ClosePacketCtorFn>(closePacketCtorAddr);
+  g_legacyAddAction = reinterpret_cast<LegacyAddActionFn>(legacyAddAddr);
+  g_legacyFlush = reinterpret_cast<LegacyFlushFn>(legacyFlushAddr);
+  g_invActionDtor = reinterpret_cast<InvActionDtorFn>(invActionDtorAddr);
+  g_actionStackCopy = reinterpret_cast<ActionStackCopyFn>(actionStackCopyAddr);
+  g_actionStateCopy = reinterpret_cast<ActionStateCopyFn>(actionStateCopyAddr);
+  g_localOffhandSet = reinterpret_cast<LocalOffhandSetFn>(localOffhandSetAddr);
   g_base = base;
   g_emptyItem = reinterpret_cast<const void *>(emptyItemAddr);
   g_itemStackVtable = base + kItemStackVtableRva;
@@ -2767,7 +3120,7 @@ bool installHooks() {
     return false;
   }
 
-  LOGI("AutoTotem v9.5 hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
+  LOGI("AutoTotem v9.6 hooked tick@0x%" PRIxPTR " actorEvent@0x%" PRIxPTR
        " response@0x%" PRIxPTR " factories place=0x%" PRIxPTR " take=0x%" PRIxPTR
        " swap=0x%" PRIxPTR " screenRaise=0x%" PRIxPTR " openSwallow=0x%" PRIxPTR
        " closePacket=0x%" PRIxPTR
@@ -2776,12 +3129,16 @@ bool installHooks() {
        " guard=0x%" PRIxPTR " finish=0x%" PRIxPTR " add=0x%" PRIxPTR
        " setItem=0x%" PRIxPTR " setOffhand=0x%" PRIxPTR
        " payload=0x%" PRIxPTR " totemHash=0x%016" PRIx64
-       " open=0x%" PRIxPTR " close=0x%" PRIxPTR " (LocalPlayer slot %zu)",
+       " open=0x%" PRIxPTR " close=0x%" PRIxPTR " (LocalPlayer slot %zu)"
+       " legacy addAction=0x%" PRIxPTR " flush=0x%" PRIxPTR " dtor=0x%" PRIxPTR
+       " stackCopy=0x%" PRIxPTR " stateCopy=0x%" PRIxPTR " localOffhand=0x%" PRIxPTR,
        tickTarget, eventTarget, responseAddr, placeFactoryAddr, takeFactoryAddr,
        swapFactoryAddr, showScreenAddr, containerOpenAddr, closePacketCtorAddr,
        getOffhandAddr, getSelectedAddr, isItemAddr,
        guardAddr, finishAddr, addAddr, setItemAddr, setOffhandAddr, payloadAddr,
-       kTotemHash, openInventoryAddr, closeInventoryAddr, kCloseVtableSlot);
+       kTotemHash, openInventoryAddr, closeInventoryAddr, kCloseVtableSlot,
+       legacyAddAddr, legacyFlushAddr, invActionDtorAddr, actionStackCopyAddr,
+       actionStateCopyAddr, localOffhandSetAddr);
   return true;
 }
 
