@@ -1,0 +1,621 @@
+// ESP overlay for other players (Minecraft Bedrock 1.21.80, libminecraftpe.so).
+//
+// Draws, on a Java overlay above the game surface, the nickname, the armor and
+// a body box of every other player the client knows about. Only data the game
+// itself has already computed is used; nothing is written into game memory:
+//
+//   * The hook is HudNameTagRenderer::render (vtable slot 17 of
+//     "15NameTagRenderer", RVA 0x5e0c8f0; the same function the nametag icon
+//     module hooks - multiple hooks per function are chained by the preloader).
+//     The game performs the world-to-screen projection itself and writes the
+//     tag rectangle into the 6th argument; after the original call we read
+//     that rectangle, the formatted player name from renderer+0x10 (a libc++
+//     std::string) and the actor from ctx+0x10.
+//   * LocalPlayer is excluded through the Itanium RTTI type name: our own
+//     actor is "11LocalPlayer", other players are "6Player". Any actor whose
+//     type name is not exactly "6Player" (mobs with custom names, villagers,
+//     armor stands) is skipped, and unknown names are logged once each so a
+//     wrong assumption would be visible in logcat.
+//   * Armor comes from ActorEquipmentComponent::getItem(actor, slot 0..3)
+//     (RVA 0x0b0730c8, resolved by the byte signature shared with the armor
+//     HUD module). The material is recognised from the item id string stored
+//     inline in the Item object ("diamond_helmet", "chainmail_boots", ...),
+//     read through process_vm_readv exactly like the armor HUD module does.
+//
+// Positions update per frame and inherit the game's own interpolation, so no
+// extra smoothing is needed. Entries go stale after kStaleMs, which hides a
+// player as soon as the game stops rendering the tag (behind the camera,
+// world unload).
+//
+// Safety: the hook is installed at most once per process, only after the
+// vtable slot, the LocalPlayer-independent RTTI names and getItem resolved
+// and were byte-verified; otherwise init fails closed. The detour only reads
+// memory and calls getItem on the render thread (the same call the HUD
+// makes); the component lookup is wrapped in try/catch like in the armor
+// module because it can throw while a world is being torn down.
+
+#include <android/log.h>
+#include <dlfcn.h>
+#include <elf.h>
+#include <jni.h>
+#include <link.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cinttypes>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <ctime>
+#include <mutex>
+#include <span>
+#include <string>
+#include <string_view>
+
+#include "pl/Gloss.h"
+#include "pl/memory/Hook.hpp"
+
+#define LOG_TAG "LeviEsp"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+namespace {
+
+constexpr std::string_view kModule = "libminecraftpe.so";
+
+// Itanium RTTI name of the tag renderer, including its length prefix.
+constexpr std::string_view kRendererTypeName = "15NameTagRenderer";
+constexpr size_t kRenderVtableSlot = 17;
+
+// HudNameTagRenderer::render prologue + body pattern (shared with the nametag
+// icon module; verified byte-for-byte on 1.21.80).
+constexpr uint8_t kRenderEntry[] = {
+    0xff, 0xc3, 0x05, 0xd1, 0xec, 0x73, 0x00, 0xfd, 0xeb, 0x2b, 0x0f, 0x6d,
+    0xe9, 0x23, 0x10, 0x6d};
+constexpr uint8_t kRenderBodyPattern[] = {
+    0xfa, 0x67, 0x13, 0xa9, 0xf8, 0x5f, 0x14, 0xa9, 0xf6, 0x57, 0x15, 0xa9,
+    0xf4, 0x4f, 0x16, 0xa9, 0x5c, 0xd0, 0x3b, 0xd5, 0xf3, 0x03, 0x00, 0xaa,
+    0x88, 0x17, 0x40, 0xf9, 0xe0, 0x03, 0x03, 0xaa};
+constexpr size_t kRenderBodyPatternOffset = 0x1c;
+
+// FUN_074a4350(ctx) == *(ctx + 0x10): the actor whose tag is being rendered.
+constexpr size_t kCtxActorOffset = 0x10;
+// Formatted player name, libc++ std::string (short: size at +0x10>>1, data at
+// +0x11; long: size at +0x18, data pointer at +0x20).
+constexpr size_t kNameOffset = 0x10;
+constexpr size_t kMaxNameBytes = 47;  // + NUL fits a 48-byte buffer
+
+// Remote players are exactly "6Player"; our own actor is "11LocalPlayer".
+constexpr std::string_view kPlayerTypeName = "6Player";
+constexpr size_t kMaxTypeNameBytes = 63;
+
+// ActorEquipmentComponent::getItem(actor, slot), slots 0..3 = head/chest/
+// legs/feet. The same 40-byte signature the armor HUD module resolves;
+// the bytes are also verified directly below.
+constexpr char kGetItemSignature[] =
+    "fd 7b be a9 f3 0b 00 f9 fd 03 00 91 00 20 00 91 f3 03 01 2a "
+    "6b 3a f3 97 08 00 40 f9 e1 03 13 2a f3 0b 40 f9 02 21 40 f9 "
+    "fd 7b c2 a8";
+constexpr uint8_t kGetItemEntry[] = {
+    0xfd, 0x7b, 0xbe, 0xa9, 0xf3, 0x0b, 0x00, 0xf9, 0xfd, 0x03, 0x00, 0x91,
+    0x00, 0x20, 0x00, 0x91, 0xf3, 0x03, 0x01, 0x2a, 0x6b, 0x3a, 0xf3, 0x97,
+    0x08, 0x00, 0x40, 0xf9, 0xe1, 0x03, 0x13, 0x2a, 0xf3, 0x0b, 0x40, 0xf9,
+    0x02, 0x21, 0x40, 0xf9, 0xfd, 0x7b, 0xc2, 0xa8};
+// The returned stack's +0x8 holds a handle whose first pointer is the Item.
+constexpr size_t kStackItemHandleField = 0x08;
+constexpr size_t kItemScanBytes = 0x400;
+
+// Armor materials, sent to Java as small ints. 0 = nothing in the slot.
+constexpr uint32_t kMaterialNone = 0;
+constexpr uint32_t kMaterialLeather = 1;
+constexpr uint32_t kMaterialGolden = 2;
+constexpr uint32_t kMaterialChainmail = 3;
+constexpr uint32_t kMaterialIron = 4;
+constexpr uint32_t kMaterialDiamond = 5;
+constexpr uint32_t kMaterialNetherite = 6;
+constexpr uint32_t kMaterialTurtle = 7;
+constexpr uint32_t kMaterialElytra = 8;
+constexpr uint32_t kMaterialOther = 9;
+
+constexpr size_t kArmorSlots = 4;
+constexpr uint64_t kArmorRefreshMs = 120;  // armor lookup is throttled
+constexpr uint64_t kStaleMs = 250;         // hide entries the game stopped updating
+constexpr size_t kMaxEntries = 24;
+constexpr size_t kNameStride = 48;
+
+struct EspEntry {
+    uintptr_t actor = 0;
+    float left = 0.0f;
+    float right = 0.0f;
+    float top = 0.0f;
+    float bottom = 0.0f;
+    uint32_t armor[kArmorSlots] = {0, 0, 0, 0};
+    char name[kNameStride] = {};
+    uint32_t nameLen = 0;
+    uint64_t armorAtMs = 0;
+    uint64_t updatedAtMs = 0;
+    bool valid = false;
+};
+
+std::atomic<bool> g_enabled{false};
+std::atomic<bool> g_initialized{false};
+std::atomic<bool> g_installAttempted{false};
+
+using RenderFn = void (*)(void *, void *, void *, void *, void *, void *);
+using GetItemFn = void *(*)(void *, int);
+
+RenderFn g_renderOrig = nullptr;
+GetItemFn g_getItem = nullptr;
+
+std::mutex g_snapshotMutex;  // writer: render thread, reader: UI thread
+EspEntry g_entries[kMaxEntries];
+
+uint64_t nowMs() {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000ull +
+           static_cast<uint64_t>(ts.tv_nsec) / 1000000ull;
+}
+
+bool isExecutable(const void *pointer) {
+    struct Query {
+        uintptr_t address;
+        bool found;
+    } query{reinterpret_cast<uintptr_t>(pointer), false};
+
+    dl_iterate_phdr(
+        [](dl_phdr_info *info, size_t, void *data) -> int {
+            auto *q = static_cast<Query *>(data);
+            for (int i = 0; i < info->dlpi_phnum; ++i) {
+                const ElfW(Phdr) &phdr = info->dlpi_phdr[i];
+                if (phdr.p_type != PT_LOAD || (phdr.p_flags & PF_X) == 0) {
+                    continue;
+                }
+                const uintptr_t start = info->dlpi_addr + phdr.p_vaddr;
+                if (q->address >= start && q->address < start + phdr.p_memsz) {
+                    q->found = true;
+                    return 1;
+                }
+            }
+            return 0;
+        },
+        &query);
+    return query.found;
+}
+
+bool matchesEntry(uintptr_t address, const uint8_t *expected, size_t size) {
+    return address != 0 &&
+           std::memcmp(reinterpret_cast<const void *>(address), expected, size) == 0;
+}
+
+template <typename T>
+bool readValue(uintptr_t address, T *out) {
+    if (address == 0 || out == nullptr) {
+        return false;
+    }
+    std::memcpy(out, reinterpret_cast<const void *>(address), sizeof(T));
+    return true;
+}
+
+std::once_flag g_glossOnce;
+
+void ensureGlossInitialized() {
+    std::call_once(g_glossOnce, [] { GlossInit(true); });
+}
+
+/** Reads the Itanium RTTI type name of an object through its vptr. */
+bool readTypeName(uintptr_t actor, char *out, size_t outSize) {
+    uintptr_t vptr = 0;
+    if (!readValue(actor, &vptr) || vptr < 8) {
+        return false;
+    }
+    uintptr_t typeInfo = 0;
+    if (!readValue(vptr - sizeof(void *), &typeInfo) || typeInfo == 0) {
+        return false;
+    }
+    uintptr_t namePtr = 0;
+    if (!readValue(typeInfo + sizeof(void *), &namePtr) || namePtr == 0) {
+        return false;
+    }
+    const size_t max = outSize - 1;
+    std::memcpy(out, reinterpret_cast<const void *>(namePtr), max);
+    out[max] = '\0';
+    return true;
+}
+
+/**
+ * Only remote players: exactly "6Player". Our own actor ("11LocalPlayer") and
+ * every mob with a custom name are rejected here. Unknown names are logged
+ * once each so a wrong assumption is visible in logcat.
+ */
+bool isRemotePlayer(uintptr_t actor) {
+    char typeName[kMaxTypeNameBytes + 1];
+    if (!readTypeName(actor, typeName, sizeof(typeName))) {
+        return false;
+    }
+    if (std::strcmp(typeName, "6Player") == 0) {
+        return true;
+    }
+    static std::mutex logMutex;
+    static std::array<std::string, 8> logged;
+    std::lock_guard<std::mutex> lock(logMutex);
+    for (const std::string &seen : logged) {
+        if (seen == typeName) {
+            return false;
+        }
+        if (seen.empty()) {
+            seen = typeName;
+            LOGI("ESP skipped non-player actor type \"%s\"", typeName);
+            return false;
+        }
+    }
+    return false;
+}
+
+/** Copies the libc++ std::string at renderer+0x10 (the formatted name). */
+bool readName(uintptr_t renderer, char *out, uint32_t *outLen) {
+    uint8_t first = 0;
+    if (!readValue(renderer + kNameOffset, &first)) {
+        return false;
+    }
+    const char *data = nullptr;
+    size_t length = 0;
+    if ((first & 1) != 0) {
+        size_t longSize = 0;
+        if (!readValue(renderer + kNameOffset + 0x8, &longSize)) {
+            return false;
+        }
+        uintptr_t dataPtr = 0;
+        if (!readValue(renderer + kNameOffset + 0x10, &dataPtr) || dataPtr == 0) {
+            return false;
+        }
+        data = reinterpret_cast<const char *>(dataPtr);
+        length = longSize;
+    } else {
+        data = reinterpret_cast<const char *>(renderer + kNameOffset + 1);
+        length = static_cast<size_t>(first >> 1);
+    }
+    if (data == nullptr || length == 0) {
+        return false;
+    }
+    length = std::min<size_t>(length, kMaxNameBytes);
+    std::memcpy(out, data, length);
+    out[length] = '\0';
+    *outLen = static_cast<uint32_t>(length);
+    return true;
+}
+
+/**
+ * Recognises the armor material from the item id string stored inline in the
+ * Item object. process_vm_readv() reports unmapped memory as an error instead
+ * of crashing; the window is split at the page boundary like in the armor
+ * HUD module.
+ */
+bool readItemBytes(uintptr_t item, uint8_t *out, size_t outSize) {
+    const uintptr_t page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
+    const size_t first = std::min<size_t>(outSize, page - item % page);
+    iovec local{out, outSize};
+    iovec remote[2] = {
+        {reinterpret_cast<void *>(item), first},
+        {reinterpret_cast<void *>(item + first), outSize - first}};
+    const ssize_t got =
+        process_vm_readv(getpid(), &local, 1, remote, first < outSize ? 2 : 1, 0);
+    return got > 0;
+}
+
+uint32_t recognizeMaterial(const uint8_t *bytes, size_t size) {
+    struct Token {
+        std::string_view token;
+        uint32_t material;
+    };
+    static constexpr Token kTokens[] = {
+        {"leather_", kMaterialLeather},   {"golden_", kMaterialGolden},
+        {"chainmail_", kMaterialChainmail}, {"iron_", kMaterialIron},
+        {"diamond_", kMaterialDiamond},   {"netherite_", kMaterialNetherite},
+        {"turtle_", kMaterialTurtle},     {"elytra", kMaterialElytra},
+    };
+    size_t best = static_cast<size_t>(-1);
+    uint32_t material = kMaterialOther;
+    for (const Token &token : kTokens) {
+        const uint8_t *start = bytes;
+        const uint8_t *end = bytes + size;
+        while (start + token.token.size() <= end) {
+            const uint8_t *match = static_cast<const uint8_t *>(
+                std::memchr(start, token.token[0], static_cast<size_t>(end - start) -
+                                                        token.token.size() + 1));
+            if (match == nullptr) {
+                break;
+            }
+            if (std::memcmp(match, token.token.data(), token.token.size()) == 0) {
+                const size_t offset = static_cast<size_t>(match - bytes);
+                if (offset < best) {
+                    best = offset;
+                    material = token.material;
+                }
+                break;
+            }
+            start = match + 1;
+        }
+    }
+    return material;
+}
+
+void captureArmor(uintptr_t actor, EspEntry *entry, uint64_t now) {
+    if (g_getItem == nullptr) {
+        return;
+    }
+    // The component lookup can throw while a world is being torn down; a
+    // failed capture only keeps the previous armor for this entry.
+    try {
+        uint8_t itemBytes[kItemScanBytes];
+        for (size_t slot = 0; slot < kArmorSlots; ++slot) {
+            entry->armor[slot] = kMaterialNone;
+            void *stack = g_getItem(reinterpret_cast<void *>(actor),
+                                    static_cast<int>(slot));
+            if (stack == nullptr) {
+                continue;
+            }
+            uintptr_t itemHandle = 0;
+            if (!readValue(reinterpret_cast<uintptr_t>(stack) + kStackItemHandleField,
+                           &itemHandle) ||
+                itemHandle == 0) {
+                continue;  // an empty stack object is not equipment
+            }
+            uintptr_t item = 0;
+            if (!readValue(itemHandle, &item) || item == 0) {
+                continue;
+            }
+            if (!readItemBytes(item, itemBytes, sizeof(itemBytes))) {
+                continue;
+            }
+            entry->armor[slot] = recognizeMaterial(itemBytes, sizeof(itemBytes));
+        }
+    } catch (...) {
+        // keep whatever was in entry->armor
+    }
+    entry->armorAtMs = now;
+}
+
+void publish(uintptr_t actor, const float *rect, const char *name, bool hasName, uint64_t now) {
+    std::unique_lock<std::mutex> lock(g_snapshotMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return;  // the UI thread is reading right now; keep the previous frame
+    }
+
+    EspEntry *slot = nullptr;
+    EspEntry *oldest = &g_entries[0];
+    for (EspEntry &candidate : g_entries) {
+        if (candidate.valid && candidate.actor == actor) {
+            slot = &candidate;
+            break;
+        }
+    }
+    if (slot == nullptr) {
+        for (EspEntry &candidate : g_entries) {
+            if (!candidate.valid) {
+                slot = &candidate;
+                break;
+            }
+        }
+    }
+    if (slot == nullptr) {
+        for (EspEntry &candidate : g_entries) {
+            if (oldest == nullptr || !oldest->valid ||
+                candidate.updatedAtMs < oldest->updatedAtMs) {
+                oldest = &candidate;
+            }
+        }
+        slot = oldest;  // all slots busy: drop the least recently updated entry
+    }
+
+    if (slot->actor != actor) {
+        *slot = EspEntry{};
+        slot->actor = actor;
+    }
+    if (hasName) {
+        std::memcpy(slot->name, name, kNameStride);
+        slot->nameLen = static_cast<uint32_t>(std::strlen(slot->name));
+    }
+    slot->left = rect[0];
+    slot->right = rect[1];
+    slot->top = rect[2];
+    slot->bottom = rect[3];
+    slot->updatedAtMs = now;
+    slot->valid = true;
+
+    if (now - slot->armorAtMs >= kArmorRefreshMs) {
+        captureArmor(actor, slot, now);
+    }
+}
+
+void renderDetour(void *self, void *ctx, void *screenCtx, void *renderData, void *arg5,
+                  void *rectOut) {
+    if (g_renderOrig != nullptr) {
+        g_renderOrig(self, ctx, screenCtx, renderData, arg5, rectOut);
+    }
+    if (!g_enabled.load(std::memory_order_relaxed) || self == nullptr || ctx == nullptr ||
+        rectOut == nullptr) {
+        return;
+    }
+
+    uintptr_t actor = 0;
+    if (!readValue(reinterpret_cast<uintptr_t>(ctx) + kCtxActorOffset, &actor) ||
+        actor == 0) {
+        return;
+    }
+    if (!isRemotePlayer(actor)) {
+        return;
+    }
+
+    // The vanilla renderer writes the quad as [x0, x1, y0, y1]; with HUD y-down
+    // coordinates x0/y0 are the left/top edges and x1/y1 the right/bottom ones.
+    float rect[4] = {};
+    std::memcpy(rect, rectOut, sizeof(rect));
+    constexpr float kMaxCoord = 16384.0f;
+    if (!std::isfinite(rect[0]) || !std::isfinite(rect[1]) || !std::isfinite(rect[2]) ||
+        !std::isfinite(rect[3]) || rect[1] <= rect[0] || rect[3] <= rect[2] ||
+        rect[0] < -kMaxCoord || rect[1] > kMaxCoord || rect[2] < -kMaxCoord ||
+        rect[3] > kMaxCoord) {
+        return;  // never publish a garbage quad
+    }
+
+    char name[kNameStride] = {};
+    uint32_t nameLen = 0;
+    const bool hasName = readName(reinterpret_cast<uintptr_t>(self), name, &nameLen);
+
+    publish(actor, rect, name, hasName, nowMs());
+}
+
+bool installHook() {
+    const uintptr_t render = pl::memory::resolveVtableFunction(
+        kRendererTypeName, kRenderVtableSlot, kModule);
+    if (render == 0 || !isExecutable(reinterpret_cast<const void *>(render)) ||
+        !matchesEntry(render, kRenderEntry, sizeof(kRenderEntry)) ||
+        !matchesEntry(render + kRenderBodyPatternOffset, kRenderBodyPattern,
+                      sizeof(kRenderBodyPattern))) {
+        LOGE("HudNameTagRenderer::render was not found or did not match the 1.21.80 "
+             "profile (slot %zu at 0x%" PRIxPTR ")",
+             kRenderVtableSlot, render);
+        return false;
+    }
+
+    ensureGlossInitialized();
+    const std::array<std::string, 1> signatures{std::string(kGetItemSignature)};
+    const auto found = pl::memory::resolveSignatures(
+        std::span<const std::string>(signatures), kModule);
+    uintptr_t getItem = 0;
+    if (!found.empty()) {
+        getItem = found.begin()->second;
+    }
+    if (getItem == 0 || !isExecutable(reinterpret_cast<const void *>(getItem)) ||
+        !matchesEntry(getItem, kGetItemEntry, sizeof(kGetItemEntry))) {
+        LOGE("ActorEquipmentComponent::getItem was not found or did not match "
+             "(0x%" PRIxPTR ")",
+             getItem);
+        return false;
+    }
+
+    // Resolution failures above are retryable (the game library may simply not
+    // be loaded yet). The first actual hook call is not: if it half-succeeds, a
+    // second attempt could stack a detour on an already patched prologue.
+    bool expected = false;
+    if (!g_installAttempted.compare_exchange_strong(expected, true,
+                                                    std::memory_order_acq_rel)) {
+        LOGE("ESP hook installation was already attempted and did not complete");
+        return false;
+    }
+
+    g_getItem = reinterpret_cast<GetItemFn>(getItem);
+    if (pl::memory::hook(reinterpret_cast<void *>(render),
+                         reinterpret_cast<void *>(renderDetour),
+                         reinterpret_cast<void **>(&g_renderOrig),
+                         pl::memory::HookPriority::High) != 0 ||
+        g_renderOrig == nullptr) {
+        LOGE("Failed to install HudNameTagRenderer::render hook at 0x%" PRIxPTR, render);
+        g_getItem = nullptr;
+        return false;
+    }
+
+    LOGI("ESP ready (render 0x%" PRIxPTR ", getItem 0x%" PRIxPTR ")", render, getItem);
+    return true;
+}
+
+}  // namespace
+
+extern "C" {
+
+JNIEXPORT jboolean JNICALL
+Java_org_levimc_launcher_core_mods_inbuilt_nativemod_EspMod_nativeInit(JNIEnv *, jclass) {
+    if (g_initialized.load(std::memory_order_acquire)) {
+        return JNI_TRUE;
+    }
+    if (g_installAttempted.load(std::memory_order_acquire)) {
+        // A previous attempt already patched (or half-patched) the render slot;
+        // never hook twice.
+        return JNI_FALSE;
+    }
+    if (!installHook()) {
+        return JNI_FALSE;
+    }
+    g_initialized.store(true, std::memory_order_release);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_org_levimc_launcher_core_mods_inbuilt_nativemod_EspMod_nativeSetEnabled(JNIEnv *, jclass,
+                                                                            jboolean enabled) {
+    g_enabled.store(enabled == JNI_TRUE && g_initialized.load(std::memory_order_acquire),
+                    std::memory_order_relaxed);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_org_levimc_launcher_core_mods_inbuilt_nativemod_EspMod_nativeIsInitialized(JNIEnv *,
+                                                                               jclass) {
+    return g_initialized.load(std::memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
+}
+
+/**
+ * Copies the fresh ESP entries into the Java arrays. rects is filled with
+ * count * 4 floats (left, right, top, bottom in HUD pixels), armor with
+ * count * 4 material codes and names with count * 48 bytes of NUL-terminated
+ * UTF-8. Returns the entry count; 0 while the module is off or has no data.
+ */
+JNIEXPORT jint JNICALL
+Java_org_levimc_launcher_core_mods_inbuilt_nativemod_EspMod_nativeFillEsp(
+    JNIEnv *env, jclass, jfloatArray rects, jintArray armor, jbyteArray names) {
+    if (env == nullptr || !g_enabled.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    if (rects == nullptr || armor == nullptr || names == nullptr) {
+        return 0;
+    }
+    const jsize rectsCapacity = env->GetArrayLength(rects) / 4;
+    const jsize armorCapacity = env->GetArrayLength(armor) / 4;
+    const jsize namesCapacity = env->GetArrayLength(names) / static_cast<jsize>(kNameStride);
+    const jsize capacity = std::min(std::min(rectsCapacity, armorCapacity), namesCapacity);
+    if (capacity <= 0) {
+        return 0;
+    }
+
+    const uint64_t now = nowMs();
+    float rectOut[kMaxEntries * 4];
+    jint armorOut[kMaxEntries * 4];
+    char nameOut[kMaxEntries * kNameStride];
+    jsize count = 0;
+
+    {
+        std::lock_guard<std::mutex> lock(g_snapshotMutex);
+        for (const EspEntry &entry : g_entries) {
+            if (count >= capacity || count >= static_cast<jsize>(kMaxEntries)) {
+                break;
+            }
+            if (!entry.valid || now - entry.updatedAtMs > kStaleMs) {
+                continue;
+            }
+            const jsize base = count * 4;
+            rectOut[base + 0] = entry.left;
+            rectOut[base + 1] = entry.right;
+            rectOut[base + 2] = entry.top;
+            rectOut[base + 3] = entry.bottom;
+            for (size_t slot = 0; slot < kArmorSlots; ++slot) {
+                armorOut[base + slot] = static_cast<jint>(entry.armor[slot]);
+            }
+            std::memcpy(nameOut + count * kNameStride, entry.name, kNameStride);
+            ++count;
+        }
+    }
+
+    if (count == 0) {
+        return 0;
+    }
+    env->SetFloatArrayRegion(rects, 0, count * 4, rectOut);
+    env->SetIntArrayRegion(armor, 0, count * 4, armorOut);
+    env->SetByteArrayRegion(names, 0, count * static_cast<jsize>(kNameStride),
+                            reinterpret_cast<const jbyte *>(nameOut));
+    return count;
+}
+
+}  // extern "C"

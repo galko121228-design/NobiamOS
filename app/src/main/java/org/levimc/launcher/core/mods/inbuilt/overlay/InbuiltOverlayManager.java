@@ -13,6 +13,7 @@ import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager;
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoTotemMod;
+import org.levimc.launcher.core.mods.inbuilt.nativemod.EspMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NoRenderMod;
 
@@ -112,6 +113,7 @@ public class InbuiltOverlayManager {
         modActiveStates.put(ModIds.AUTO_TOTEM, false);
         modActiveStates.put(ModIds.AUTO_CLICKER, false);
         modActiveStates.put(ModIds.NO_RENDER, false);
+        modActiveStates.put(ModIds.ESP, false);
         modActiveStates.put(ModIds.SNAPLOOK, false);
         modActiveStates.put(ModIds.FREELOOK, false);
         modActiveStates.put(ModIds.VIRTUAL_CURSOR, false);
@@ -163,6 +165,7 @@ public class InbuiltOverlayManager {
         restorePersistedInbuiltModState(manager, ModIds.AUTO_TOTEM);
         restorePersistedInbuiltModState(manager, ModIds.AUTO_CLICKER);
         restorePersistedInbuiltModState(manager, ModIds.NO_RENDER);
+        restorePersistedInbuiltModState(manager, ModIds.ESP);
         restorePersistedInbuiltModState(manager, ModIds.SNAPLOOK);
         restorePersistedInbuiltModState(manager, ModIds.FREELOOK);
         restorePersistedInbuiltModState(manager, ModIds.VIRTUAL_CURSOR);
@@ -207,6 +210,15 @@ public class InbuiltOverlayManager {
                 game.applyNoRenderPreference();
             } else {
                 NoRenderMod.setEnabled(enabled);
+            }
+            return;
+        }
+        if (ModIds.ESP.equals(modId)) {
+            modActiveStates.put(modId, enabled);
+            if (activity instanceof MinecraftActivity game) {
+                game.applyEspPreference();
+            } else {
+                EspMod.setEnabled(enabled);
             }
             return;
         }

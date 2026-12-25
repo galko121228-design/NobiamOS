@@ -20,6 +20,7 @@ add_library(inbuiltmods SHARED
     src/autototem/autototem.cpp
     src/autoclicker/autoclicker.cpp
     src/norender/norender.cpp
+    src/esp/esp.cpp
 )
 
 target_include_directories(inbuiltmods PRIVATE 

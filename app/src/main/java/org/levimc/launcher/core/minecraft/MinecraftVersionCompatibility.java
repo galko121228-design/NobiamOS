@@ -225,6 +225,25 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
+     * ESP hooks HudNameTagRenderer::render (vtable slot 17 of "15NameTagRenderer",
+     * RVA 0x5e0c8f0) and reads the projected tag rectangle, the formatted name from
+     * renderer+0x10, the actor from ctx+0x10 and the armor through
+     * ActorEquipmentComponent::getItem (RVA 0xb0730c8). All addresses and entry
+     * bytes were verified against 1.21.80 only, so the native module must stay off
+     * everywhere else and fail closed instead of guessing.
+     */
+    public static boolean hasEspProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasEspProfile() {
+        return hasEspProfile(currentVersion);
+    }
+
+    /**
      * The nametag icon hooks {@code HudNameTagRenderer::render} (vtable slot 17) and resolves the
      * {@code LocalPlayer} primary vtable through its RTTI typeinfo to detect the local player.
      * The vtable slot, the render prologue and the RTTI layout were verified against 1.21.80

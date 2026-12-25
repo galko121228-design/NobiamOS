@@ -24,12 +24,14 @@ import org.levimc.launcher.core.mods.inbuilt.FpsUnlock
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoTotemMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FpsMod
+import org.levimc.launcher.core.mods.inbuilt.nativemod.EspMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NametagMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NoRenderMod
 import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds
 import org.levimc.launcher.core.mods.inbuilt.overlay.InbuiltOverlayManager
+import org.levimc.launcher.core.mods.inbuilt.overlay.EspOverlay
 import org.levimc.launcher.core.mods.inbuilt.overlay.NametagOverlay
 import org.levimc.launcher.core.mods.inbuilt.overlay.VirtualCursorMod
 import org.levimc.launcher.preloader.PreloaderInput
@@ -45,6 +47,7 @@ class MinecraftActivity : MainActivity() {
     }
     private var overlayManager: InbuiltOverlayManager? = null
     private var nametagOverlay: NametagOverlay? = null
+    private var espOverlay: EspOverlay? = null
     private var normalExitPrepared = false
     private var normalExitRestartScheduled = false
     private var gameRuntimeStarted = false
@@ -177,6 +180,8 @@ class MinecraftActivity : MainActivity() {
         FullbrightMod.setEnabled(false)
         AutoTotemMod.setEnabled(false)
         NoRenderMod.setEnabled(false)
+        EspMod.setEnabled(false)
+        espOverlay?.hide()
         AutoClickerMod.setArmed(false)
         overlayManager?.hideAllOverlays()
         overlayManager = null
@@ -213,6 +218,7 @@ class MinecraftActivity : MainActivity() {
         applyAutoTotemPreference()
         applyAutoClickerPreference()
         applyNoRenderPreference()
+        applyEspPreference()
         ensureNametag()
         if (InbuiltModManager.getInstance(this).isModMenuEnabled) {
             if (overlayManager == null) startInbuiltModServices()
@@ -242,6 +248,20 @@ class MinecraftActivity : MainActivity() {
         val enabled = manager.isModMenuEnabled &&
             manager.resolveInbuiltModEnabled(ModIds.NO_RENDER, false)
         NoRenderMod.setEnabled(enabled)
+    }
+
+    fun applyEspPreference() {
+        if (isFinishing || isDestroyed) return
+        val manager = InbuiltModManager.getInstance(this)
+        val enabled = manager.isModMenuEnabled &&
+            manager.resolveInbuiltModEnabled(ModIds.ESP, false)
+        EspMod.setEnabled(enabled)
+        val overlay = espOverlay
+        if (enabled && MinecraftVersionCompatibility.hasEspProfile()) {
+            ensureEspOverlay()
+        } else {
+            overlay?.hide()
+        }
     }
 
     fun applyAutoTotemPreference() {
@@ -294,6 +314,24 @@ class MinecraftActivity : MainActivity() {
         overlay.show()
         overlay.setActive(true)
         NametagMod.setEnabled(true)
+    }
+
+    /**
+     * ESP overlay: a full-screen passive window that draws other players'
+     * nickname, armor and body box (see [EspMod]). Created and shown only
+     * while the ESP preference is on; the hook installs asynchronously and
+     * the overlay stays empty until the native side reports entries.
+     */
+    private fun ensureEspOverlay() {
+        if (isFinishing || isDestroyed) return
+        if (!MinecraftVersionCompatibility.hasEspProfile()) return
+        val surface = mSurfaceView ?: window.decorView
+        val overlay = espOverlay ?: EspOverlay(this, surface) {
+            isKeyboardInputActive()
+        }.also { espOverlay = it }
+        overlay.setGameSurface(surface)
+        overlay.setActive(true)
+        overlay.show()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -427,6 +465,7 @@ class MinecraftActivity : MainActivity() {
         AutoClickerMod.setArmed(false)
         overlayManager?.setResumed(false)
         nametagOverlay?.setActive(false)
+        espOverlay?.setActive(false)
         val shouldRestartAfterNormalExit = shouldRestartAfterNormalExit()
         if (shouldRestartAfterNormalExit) {
             ModManager.disableAndUnloadLoadedMods()
@@ -456,6 +495,9 @@ class MinecraftActivity : MainActivity() {
         nametagOverlay?.hide()
         nametagOverlay = null
         NametagMod.setEnabled(false)
+        espOverlay?.hide()
+        espOverlay = null
+        EspMod.setEnabled(false)
         fpsUnlock.close(mSurfaceView?.holder)
 
         try {
