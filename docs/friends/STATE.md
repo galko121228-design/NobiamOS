@@ -69,7 +69,13 @@ restore, `handleModToggle`, `showFriendsEditor`, `onFriendsChanged`),
 
 CI run `51976944873` for `608fb11` (standalone Friends module, Android CI):
 success. First version (`e77924c`, run `51974719260`, ESP-only): success.
-v3 (own hook `friends.cpp` + `FriendsMod` + `FriendsOverlay`): pending CI.
+v3 (own hook `friends.cpp` + `FriendsMod` + `FriendsOverlay`): run
+`51999558916` for `71cf007` (Android CI, includes the `applyFriendsPreference`
+fix and the `p_memsz` typo fix in `friends.cpp`): success. Two earlier v3
+runs failed on build (`51991258492` missing `applyFriendsPreference`,
+`51998901405` `q->p_memsz` typo in `isExecutable`); the workflow now saves
+Gradle output to `gradle-build-failure.log` in the `build-reports` artifact
+when the release build fails.
 
 ## Not yet verified in game
 
