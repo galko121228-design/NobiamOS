@@ -23,6 +23,7 @@ public class ModIconHelper {
             case ModIds.SNAPLOOK -> R.drawable.ic_mod_snaplook;
             case ModIds.FREELOOK -> R.drawable.ic_mod_freelook;
             case ModIds.VIRTUAL_CURSOR -> R.drawable.ic_mod_virtual_cursor;
+            case ModIds.MACROS -> R.drawable.ic_mod_macros;
             default -> R.drawable.ic_settings;
         };
     }

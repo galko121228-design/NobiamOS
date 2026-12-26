@@ -892,6 +892,39 @@ public class MainActivity extends GameActivity implements View.OnKeyListener, Fi
         return textInputProxyEditTextbox != null && textInputProxyEditTextbox.getVisibility() == 0;
     }
 
+    /**
+     * Writes text into the active Bedrock text box (chat / command input) and places
+     * the caret at the end. Returns false when no text box is open.
+     */
+    public boolean injectTextboxText(String text) {
+        TextInputProxyEditTextbox widget = this.textInputWidget;
+        if (widget == null || widget.getVisibility() != View.VISIBLE || text == null) {
+            return false;
+        }
+        int end = text.length();
+        // Same pattern as setupKeyboardViews(): update the view without the TextWatcher
+        // pushing intermediate states, then sync the final text and caret once.
+        mPauseTextboxUIUpdates = true;
+        try {
+            widget.setText(text);
+            widget.setSelection(end);
+        } finally {
+            mPauseTextboxUIUpdates = false;
+        }
+        nativeSetTextboxText(text, end, end);
+        return true;
+    }
+
+    /** Submits the active Bedrock text box, like pressing the IME send/enter action. */
+    public boolean submitTextbox() {
+        TextInputProxyEditTextbox widget = this.textInputWidget;
+        if (widget == null || widget.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        nativeReturnKeyPressed();
+        return true;
+    }
+
     public void dismissTextWidget() {
         if (this.textInputWidget == null) {
             return;

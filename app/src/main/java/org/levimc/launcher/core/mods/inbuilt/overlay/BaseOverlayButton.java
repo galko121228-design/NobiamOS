@@ -273,6 +273,11 @@ public abstract class BaseOverlayButton {
         return getModId();
     }
 
+    /** SharedPreferences key for the saved position; macro buttons override it per button. */
+    protected String getPositionKey() {
+        return getModId();
+    }
+
     public int getCurrentButtonSizeDp() {
         return InbuiltModManager.getInstance(activity).getOverlayButtonSize(getModId());
     }
@@ -446,7 +451,7 @@ public abstract class BaseOverlayButton {
     protected boolean isFreeDragEnabled() { return false; }
 
     protected void savePosition(int x, int y) {
-        InbuiltModManager.getInstance(activity).setOverlayPosition(getModId(), x, y);
+        InbuiltModManager.getInstance(activity).setOverlayPosition(getPositionKey(), x, y);
     }
 
     private boolean handleTouchFallback(View v, MotionEvent event) {
@@ -901,8 +906,8 @@ public abstract class BaseOverlayButton {
         applyConfigurationChanges();
         if (overlayView == null || wmParams == null) return;
         InbuiltModManager manager = InbuiltModManager.getInstance(activity);
-        int x = manager.getOverlayPositionX(getModId(), wmParams.x);
-        int y = manager.getOverlayPositionY(getModId(), wmParams.y);
+        int x = manager.getOverlayPositionX(getPositionKey(), wmParams.x);
+        int y = manager.getOverlayPositionY(getPositionKey(), wmParams.y);
         // After the size change has been laid out, so clamping uses the restored size.
         overlayView.post(() -> updatePosition(x, y));
     }

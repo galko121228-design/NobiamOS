@@ -985,4 +985,22 @@
     <string name="hub_backup_one">Сделать копию</string>
     <string name="hub_delete">Удалить</string>
     <string name="hub_delete_confirm">Удалить версию %1$s? Миры сохранятся в резервной копии.</string>
+
+    <!-- Macro Buttons -->
+    <string name="inbuilt_mod_macros">Кнопки-макросы</string>
+    <string name="inbuilt_mod_macros_desc">Плавающие кнопки, которые выполняют команды чата (например, /home, /spawn, /tpa &lt;игрок&gt;) или отправляют готовый текст в чат одним нажатием. Кнопки можно добавлять, изменять и удалять в настройках модуля. Если команда заканчивается пробелом, чат останется открытым, чтобы дописать аргумент.</string>
+    <string name="mod_config_macros_edit">Настроить кнопки-макросы</string>
+    <string name="macros_dialog_title">Кнопки-макросы</string>
+    <string name="macros_dialog_hint">Нажмите кнопку в игре, чтобы отправить команду или текст. Команды начинаются с «/». Пробел в конце оставляет чат открытым (например, «/tpa »).</string>
+    <string name="macros_add_button">Добавить макрос</string>
+    <string name="macros_close">Закрыть</string>
+    <string name="macros_empty">Кнопок-макросов пока нет. Нажмите «Добавить макрос», чтобы создать первую.</string>
+    <string name="macros_add_title">Новый макрос</string>
+    <string name="macros_edit_title">Изменить макрос</string>
+    <string name="macros_label_hint">Надпись на кнопке (например, Дом)</string>
+    <string name="macros_action_hint">Команда или текст в чат</string>
+    <string name="macros_action_help">Начните с «/» для команды. Пробел в конце оставит чат открытым, чтобы дописать аргумент (например, «/tpa »).</string>
+    <string name="macros_action_required">Введите команду или сообщение</string>
+    <string name="macros_delete_title">Удалить макрос?</string>
+    <string name="macros_delete_message">Удалить кнопку «%1$s»?</string>
 </resources>

@@ -28,6 +28,7 @@ public final class InbuiltModuleProvider {
     private static final String CFG_FREELOOK_SENSITIVITY = "freelook_sensitivity";
     private static final String CFG_AUTO_CLICKER_MIN_CPS = "auto_clicker_min_cps";
     private static final String CFG_AUTO_CLICKER_MAX_CPS = "auto_clicker_max_cps";
+    private static final String CFG_MACROS_EDIT = "macros_edit";
 
     private InbuiltModuleProvider() {
     }
@@ -92,6 +93,9 @@ public final class InbuiltModuleProvider {
         mods.add(create(activity, manager, overlayManager, ModIds.DEATH_POINT,
                 R.string.inbuilt_mod_death_point, R.string.inbuilt_mod_death_point_desc,
                 groupName));
+        mods.add(create(activity, manager, overlayManager, ModIds.MACROS,
+                R.string.inbuilt_mod_macros, R.string.inbuilt_mod_macros_desc,
+                groupName));
         mods.add(create(activity, manager, overlayManager, ModIds.FPS_UNLOCK,
                 R.string.inbuilt_mod_fps_unlock, R.string.inbuilt_mod_fps_unlock_desc,
                 groupName));
@@ -152,7 +156,7 @@ public final class InbuiltModuleProvider {
                     UnifiedMod.ConfigType.TOGGLE,
                     "false", "", "",
                     String.valueOf(manager.isOverlayLocked(modId))));
-            if (!ModIds.QUICK_DROP.equals(modId)) {
+            if (!ModIds.QUICK_DROP.equals(modId) && !ModIds.MACROS.equals(modId)) {
                 configs.add(config(CFG_OVERLAY_SHOW_EVERYWHERE,
                         context.getString(R.string.mod_config_overlay_show_everywhere),
                         UnifiedMod.ConfigType.TOGGLE,
@@ -161,7 +165,12 @@ public final class InbuiltModuleProvider {
             }
         }
 
-        if (ModIds.AUTO_SPRINT.equals(modId)) {
+        if (ModIds.MACROS.equals(modId)) {
+            configs.add(config(CFG_MACROS_EDIT,
+                    context.getString(R.string.mod_config_macros_edit),
+                    UnifiedMod.ConfigType.BUTTON,
+                    "", "", "", ""));
+        } else if (ModIds.AUTO_SPRINT.equals(modId)) {
             configs.add(config(CFG_AUTO_SPRINT_KEYBIND,
                     context.getString(R.string.mod_config_auto_sprint_keybind),
                     UnifiedMod.ConfigType.KEYBIND,
@@ -279,6 +288,11 @@ public final class InbuiltModuleProvider {
                 manager.setAutoClickerMaxCps(parseInt(value, manager.getAutoClickerMaxCps()));
                 AutoClickerMod.syncRange(manager);
                 break;
+            case CFG_MACROS_EDIT: {
+                InbuiltOverlayManager overlayManager = InbuiltOverlayManager.getInstance();
+                if (overlayManager != null) overlayManager.showMacrosEditor();
+                break;
+            }
             default:
                 break;
         }

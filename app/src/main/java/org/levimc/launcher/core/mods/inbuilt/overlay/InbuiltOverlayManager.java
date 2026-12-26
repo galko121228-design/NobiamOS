@@ -1,6 +1,9 @@
 package org.levimc.launcher.core.mods.inbuilt.overlay;
 
 import android.app.Activity;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.os.Handler;
 import android.os.Looper;
@@ -10,6 +13,7 @@ import android.view.View;
 import org.levimc.launcher.core.mods.inbuilt.ExternalModBridge;
 import org.levimc.launcher.core.minecraft.MinecraftActivity;
 import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager;
+import org.levimc.launcher.core.mods.inbuilt.model.MacroEntry;
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoTotemMod;
@@ -43,8 +47,14 @@ public class InbuiltOverlayManager {
     private final List<BaseOverlayButton> overlays = new ArrayList<>();
     private final Map<String, Boolean> modActiveStates = new HashMap<>();
     private final Map<String, BaseOverlayButton> modOverlayMap = new HashMap<>();
+    private final List<MacroOverlay> macroOverlays = new ArrayList<>();
     private final Map<String, ExternalButtonOverlay> externalButtonOverlayMap = new HashMap<>();
     private final Map<String, Integer> modPositionMap = new HashMap<>();
+    private boolean macroDeliveryInProgress = false;
+    private String macroPendingText;
+    private long macroStartedAt;
+    private final Runnable macroKeyboardPoller = this::pollMacroKeyboard;
+    private final Runnable macroSubmitter = this::submitMacroText;
     private ZoomOverlay zoomOverlay;
     private SnaplookOverlay snaplookOverlay;
     private FreelookOverlay freelookOverlay;
@@ -116,6 +126,7 @@ public class InbuiltOverlayManager {
         modActiveStates.put(ModIds.NO_RENDER, false);
         modActiveStates.put(ModIds.ESP, false);
         modActiveStates.put(ModIds.DEATH_POINT, false);
+        modActiveStates.put(ModIds.MACROS, false);
         modActiveStates.put(ModIds.SNAPLOOK, false);
         modActiveStates.put(ModIds.FREELOOK, false);
         modActiveStates.put(ModIds.VIRTUAL_CURSOR, false);
@@ -135,6 +146,7 @@ public class InbuiltOverlayManager {
         modPositionMap.put(ModIds.VIRTUAL_CURSOR, nextY + SPACING * 9);
         modPositionMap.put(ModIds.FREELOOK, nextY + SPACING * 10);
         modPositionMap.put(ModIds.AUTO_CLICKER, nextY + SPACING * 11);
+        modPositionMap.put(ModIds.MACROS, nextY + SPACING * 12);
 
         if (zoomOverlay == null) {
             zoomOverlay = new ZoomOverlay(activity);
@@ -169,6 +181,7 @@ public class InbuiltOverlayManager {
         restorePersistedInbuiltModState(manager, ModIds.NO_RENDER);
         restorePersistedInbuiltModState(manager, ModIds.ESP);
         restorePersistedInbuiltModState(manager, ModIds.DEATH_POINT);
+        restorePersistedInbuiltModState(manager, ModIds.MACROS);
         restorePersistedInbuiltModState(manager, ModIds.SNAPLOOK);
         restorePersistedInbuiltModState(manager, ModIds.FREELOOK);
         restorePersistedInbuiltModState(manager, ModIds.VIRTUAL_CURSOR);
@@ -258,6 +271,10 @@ public class InbuiltOverlayManager {
 
     private void showModOverlay(String modId) {
         if (modOverlayMap.containsKey(modId)) {
+            return;
+        }
+        if (ModIds.MACROS.equals(modId)) {
+            showMacroOverlays();
             return;
         }
 
@@ -430,6 +447,10 @@ public class InbuiltOverlayManager {
     }
 
     private void hideModOverlay(String modId) {
+        if (ModIds.MACROS.equals(modId)) {
+            hideMacroOverlays();
+            return;
+        }
         if (modId.equals(ModIds.ZOOM)) {
             if (zoomOverlay != null) {
                 if (zoomOverlay == selectedHudEditorOverlay) {
@@ -611,12 +632,14 @@ public class InbuiltOverlayManager {
 
     public void hideAllOverlays() {
         setResumed(false);
+        cancelMacroDelivery();
         overlaysEnabled = false;
         selectHudEditorOverlay(null);
         for (BaseOverlayButton overlay : overlays) {
             overlay.hide();
         }
         overlays.clear();
+        macroOverlays.clear();
         modOverlayMap.clear();
         externalButtonOverlayMap.clear();
         modActiveStates.clear();
@@ -775,6 +798,11 @@ public class InbuiltOverlayManager {
         BaseOverlayButton overlay = modOverlayMap.get(modId);
         if (overlay != null) {
             overlay.applyConfigurationChanges();
+        }
+        if (modId.equals(ModIds.MACROS)) {
+            for (MacroOverlay macroOverlay : macroOverlays) {
+                macroOverlay.applyConfigurationChanges();
+            }
         }
 
         if (modId.equals(ModIds.ZOOM) && zoomOverlay != null) {
@@ -1079,6 +1107,12 @@ public class InbuiltOverlayManager {
             manager.setOverlayPosition(entry.getKey(), centerX, centerY);
             entry.getValue().updatePosition(centerX, centerY);
         }
+        for (int i = 0; i < macroOverlays.size(); i++) {
+            MacroOverlay macroOverlay = macroOverlays.get(i);
+            int[] macroDefault = macroDefaultPosition(metrics, i);
+            manager.setOverlayPosition(macroOverlay.getPositionKey(), macroDefault[0], macroDefault[1]);
+            macroOverlay.updatePosition(macroDefault[0], macroDefault[1]);
+        }
         
         if (hudPanelOverlay != null) {
             int panelX = Math.round(16 * metrics.density);
@@ -1128,6 +1162,10 @@ public class InbuiltOverlayManager {
         hudHandler.removeCallbacks(hudTick);
         if (resumed && overlaysEnabled) hudHandler.post(hudTick);
         if (!resumed) {
+            cancelMacroDelivery();
+            for (MacroOverlay macroOverlay : macroOverlays) {
+                macroOverlay.setVisibility(View.GONE);
+            }
             BaseOverlayButton quickDrop = modOverlayMap.get(ModIds.QUICK_DROP);
             if (quickDrop != null) quickDrop.setVisibility(View.GONE);
             BaseOverlayButton sprint = modOverlayMap.get(ModIds.AUTO_SPRINT);
@@ -1150,6 +1188,166 @@ public class InbuiltOverlayManager {
         return resumed && overlaysEnabled && !hudEditorMode && !launcherControlsHidden
                 && isModActive(ModIds.QUICK_DROP) && (modMenuButton == null || !modMenuButton.isMenuShowing())
                 && isConfirmedGameplayHud();
+    }
+
+    /**
+     * Macro buttons only work on the gameplay HUD while the chat is closed, so a tap
+     * can safely open chat itself and never overwrites something the player is typing.
+     */
+    boolean canRunMacro() {
+        if (!(resumed && overlaysEnabled && !hudEditorMode && !launcherControlsHidden
+                && isModActive(ModIds.MACROS)
+                && (modMenuButton == null || !modMenuButton.isMenuShowing())
+                && !org.levimc.launcher.preloader.PreloaderInput.isShowingMenu()
+                && !org.levimc.launcher.preloader.PreloaderInput.isPauseMenuOpen()
+                && isConfirmedGameplayHud())) {
+            return false;
+        }
+        return !(activity instanceof MinecraftActivity game) || !game.isKeyboardInputActive();
+    }
+
+    public void showMacrosEditor() {
+        MacroEditorDialog.show(activity, this);
+    }
+
+    /** Rebuilds the floating buttons after the macro list changed in the editor. */
+    public void refreshMacroOverlays() {
+        if (!overlaysEnabled) return;
+        hideMacroOverlays();
+        if (isModActive(ModIds.MACROS)) {
+            showMacroOverlays();
+        }
+    }
+
+    private void showMacroOverlays() {
+        if (!macroOverlays.isEmpty()) return;
+        InbuiltModManager manager = InbuiltModManager.getInstance(activity);
+        List<MacroEntry> macros = manager.getMacros();
+        if (macros.isEmpty()) return;
+        android.util.DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
+        for (int i = 0; i < macros.size(); i++) {
+            MacroEntry macro = macros.get(i);
+            MacroOverlay overlay = new MacroOverlay(activity, macro);
+            int[] defaultPos = macroDefaultPosition(metrics, i);
+            int savedX = manager.getOverlayPositionX(overlay.getPositionKey(), defaultPos[0]);
+            int savedY = manager.getOverlayPositionY(overlay.getPositionKey(), defaultPos[1]);
+            if (hudEditorMode) overlay.setHudEditorMode(true);
+            overlay.show(savedX, savedY);
+            overlays.add(overlay);
+            macroOverlays.add(overlay);
+            modOverlayMap.put(overlay.getPositionKey(), overlay);
+        }
+    }
+
+    private void hideMacroOverlays() {
+        cancelMacroDelivery();
+        for (MacroOverlay overlay : new ArrayList<>(macroOverlays)) {
+            if (overlay == selectedHudEditorOverlay) {
+                selectHudEditorOverlay(null);
+            }
+            overlay.hide();
+            overlays.remove(overlay);
+            modOverlayMap.remove(overlay.getPositionKey());
+        }
+        macroOverlays.clear();
+    }
+
+    /** First-run layout: a vertical column on the right edge below Quick Drop. */
+    private int[] macroDefaultPosition(android.util.DisplayMetrics metrics, int index) {
+        InbuiltModManager manager = InbuiltModManager.getInstance(activity);
+        float scale = Math.max(0.5f, Math.min(2.0f,
+                manager.getOverlayButtonSize(ModIds.MACROS) / 56f));
+        float density = metrics.density;
+        int step = Math.max(1, Math.round(68f * scale * density));
+        int top = Math.round(132f * density);
+        int usable = Math.max(step, metrics.heightPixels - top - Math.round(16f * density));
+        int rows = Math.max(1, usable / step);
+        int column = index / rows;
+        int row = index % rows;
+        int x = metrics.widthPixels - Math.round((84f + column * 76f * scale) * density);
+        int y = top + row * step;
+        return new int[]{Math.max(0, x), Math.max(0, y)};
+    }
+
+    void runMacro(MacroEntry macro) {
+        if (macro == null || macroDeliveryInProgress || !canRunMacro()) return;
+        if (!(activity instanceof MinecraftActivity game)) return;
+        String action = MacroEntry.sanitizeAction(macro.action);
+        if (action.trim().isEmpty()) return;
+        macroDeliveryInProgress = true;
+        macroPendingText = action;
+        macroStartedAt = SystemClock.uptimeMillis();
+        long time = SystemClock.uptimeMillis();
+        game.dispatchKeyEvent(new KeyEvent(time, time, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_T,
+                0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD));
+        game.dispatchKeyEvent(new KeyEvent(time, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP,
+                KeyEvent.KEYCODE_T, 0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD));
+        Log.i("LeviMacros", "opening chat for macro '" + macro.label + "'");
+        hudHandler.postDelayed(macroKeyboardPoller, 50L);
+    }
+
+    private void pollMacroKeyboard() {
+        if (!macroDeliveryInProgress) return;
+        if (!(activity instanceof MinecraftActivity game) || activity.isFinishing() || activity.isDestroyed()) {
+            failMacroDelivery("activity stopped");
+            return;
+        }
+        String action = macroPendingText;
+        if (action == null) {
+            failMacroDelivery("no macro text");
+            return;
+        }
+        if (game.isTextWidgetActive()) {
+            if (!game.injectTextboxText(action)) {
+                failMacroDelivery("text box rejected text");
+                return;
+            }
+            if (action.endsWith(" ")) {
+                Log.i("LeviMacros", "macro text entered, chat left open for the argument");
+                macroDeliveryInProgress = false;
+                macroPendingText = null;
+                return;
+            }
+            hudHandler.postDelayed(macroSubmitter, 80L);
+            return;
+        }
+        if (SystemClock.uptimeMillis() - macroStartedAt >= 1500L) {
+            failMacroDelivery("chat did not open");
+            return;
+        }
+        hudHandler.postDelayed(macroKeyboardPoller, 50L);
+    }
+
+    private void submitMacroText() {
+        if (!macroDeliveryInProgress) return;
+        if (!(activity instanceof MinecraftActivity game) || activity.isFinishing() || activity.isDestroyed()
+                || !game.isTextWidgetActive()) {
+            failMacroDelivery("text box closed before submit");
+            return;
+        }
+        boolean submitted = game.submitTextbox();
+        if (submitted) {
+            Log.i("LeviMacros", "macro sent");
+        } else {
+            Log.w("LeviMacros", "macro not submitted: text box is not active");
+        }
+        macroDeliveryInProgress = false;
+        macroPendingText = null;
+    }
+
+    private void failMacroDelivery(String reason) {
+        Log.w("LeviMacros", "macro cancelled: " + reason);
+        macroDeliveryInProgress = false;
+        macroPendingText = null;
+        hudHandler.removeCallbacks(macroKeyboardPoller);
+        hudHandler.removeCallbacks(macroSubmitter);
+    }
+
+    private void cancelMacroDelivery() {
+        macroDeliveryInProgress = false;
+        macroPendingText = null;
+        hudHandler.removeCallbacks(macroKeyboardPoller);
+        hudHandler.removeCallbacks(macroSubmitter);
     }
 
     /**
@@ -1277,6 +1475,8 @@ public class InbuiltOverlayManager {
             if (overlay instanceof QuickDropOverlay) {
                 visible = controlsVisible && (hudEditorMode || canQuickDrop());
                 logQuickDropState(visible);
+            } else if (overlay instanceof MacroOverlay) {
+                visible = controlsVisible && (hudEditorMode || canRunMacro());
             }
             overlay.setVisibility(visibility(visible));
         }

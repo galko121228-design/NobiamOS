@@ -4,9 +4,12 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.view.KeyEvent;
 
+import org.levimc.launcher.core.mods.inbuilt.model.MacroEntry;
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 public class InbuiltModManager {
@@ -17,6 +20,7 @@ public class InbuiltModManager {
     public static final String KEY_MOD_MENU_ENABLED = "mod_menu_enabled";
     private static final String KEY_FPS_UNLOCK_MENU_OPT_IN = "fps_unlock_menu_opt_in";
     private static final String KEY_QUICK_DROP_MENU_OPT_IN = "quick_drop_menu_opt_in";
+    private static final String KEY_MACROS_JSON = "macros_json";
     private static final String KEY_NOTIFICATIONS_ENABLED = "notifications_enabled";
     private static final String KEY_MOD_MENU_OPACITY = "mod_menu_opacity";
     private static final String KEY_MOD_MENU_BUTTON_OPACITY = "mod_menu_button_opacity";
@@ -90,6 +94,59 @@ public class InbuiltModManager {
         // Do not hold/repeat Bedrock's default Drop key via the sprint overlay.
         return keyCode == KeyEvent.KEYCODE_Q || keyCode <= KeyEvent.KEYCODE_UNKNOWN
                 ? KeyEvent.KEYCODE_CTRL_LEFT : keyCode;
+    }
+
+    public java.util.List<MacroEntry> getMacros() {
+        String raw = prefs.getString(KEY_MACROS_JSON, null);
+        if (raw == null) return defaultMacros();
+        List<MacroEntry> macros = new ArrayList<>();
+        Set<String> seenIds = new HashSet<>();
+        try {
+            org.json.JSONArray array = new org.json.JSONArray(raw);
+            for (int i = 0; i < array.length(); i++) {
+                org.json.JSONObject item = array.optJSONObject(i);
+                if (item == null) continue;
+                String action = MacroEntry.sanitizeAction(item.optString("action", ""));
+                if (action.trim().isEmpty()) continue;
+                String label = MacroEntry.sanitizeLabel(item.optString("label", ""), action);
+                String id = item.optString("id", "").trim();
+                if (id.isEmpty() || seenIds.contains(id)) {
+                    do {
+                        id = MacroEntry.newId();
+                    } while (seenIds.contains(id));
+                }
+                seenIds.add(id);
+                macros.add(new MacroEntry(id, label, action));
+            }
+        } catch (Exception ignored) {
+            return defaultMacros();
+        }
+        return macros;
+    }
+
+    public void saveMacros(List<MacroEntry> macros) {
+        org.json.JSONArray array = new org.json.JSONArray();
+        if (macros != null) {
+            for (MacroEntry macro : macros) {
+                if (macro == null || macro.id == null || macro.id.isEmpty()) continue;
+                try {
+                    org.json.JSONObject item = new org.json.JSONObject();
+                    item.put("id", macro.id);
+                    item.put("label", macro.label == null ? "" : macro.label);
+                    item.put("action", macro.action == null ? "" : macro.action);
+                    array.put(item);
+                } catch (Exception ignored) {}
+            }
+        }
+        prefs.edit().putString(KEY_MACROS_JSON, array.toString()).apply();
+    }
+
+    public static List<MacroEntry> defaultMacros() {
+        List<MacroEntry> macros = new ArrayList<>();
+        macros.add(new MacroEntry("home", "Home", "/home"));
+        macros.add(new MacroEntry("spawn", "Spawn", "/spawn"));
+        macros.add(new MacroEntry("tpa", "TPA", "/tpa "));
+        return macros;
     }
 
     public int getOverlayButtonSize(String modId) {
