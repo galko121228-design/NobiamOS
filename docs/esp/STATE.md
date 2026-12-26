@@ -121,6 +121,8 @@ onPause setActive(false), stopInbuiltModServices, onDestroy — везде
 ### Статус v2
 
 - [x] Код в esp.cpp (включён вместе с тумблером ESP).
-- [ ] Сборка CI.
+- [x] Сборка CI: `0d08ba6` — success.
+- [x] Диспетчер подтверждён: `0x61dd588` кладёт `shared_ptr<Actor>` на стек
+  и вызывает `renderer->render(ctx, &shared_ptr)` → `[x2]` = Actor*.
 - [ ] Тест в игре: модель+броня чужого игрока сквозь стены; в логе
-  `ESP x-ray ready` и рост `targets`/`patched`.
+  `ESP x-ray ready` и рост `targets`/`patched` в строках `xray: ...`.
