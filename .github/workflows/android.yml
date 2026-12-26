@@ -150,7 +150,9 @@ jobs:
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon assembleRelease --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon assembleRelease --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log" || { cp "$RUNNER_TEMP/build.log" ./gradle-build-failure.log; exit 1; }
 
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
@@ -187,4 +189,5 @@ jobs:
             **/build/reports/**
             **/build/test-results/**
             app/.cxx/**/*.log
+            gradle-build-failure.log
           if-no-files-found: ignore
