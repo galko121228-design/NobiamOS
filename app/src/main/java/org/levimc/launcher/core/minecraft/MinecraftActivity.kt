@@ -267,8 +267,6 @@ class MinecraftActivity : MainActivity() {
         val manager = InbuiltModManager.getInstance(this)
         val espEnabled = manager.isModMenuEnabled &&
             manager.resolveInbuiltModEnabled(ModIds.ESP, false)
-        val friendsEnabled = manager.isModMenuEnabled &&
-            manager.resolveInbuiltModEnabled(ModIds.FRIENDS, false)
         EspMod.setEnabled(espEnabled)
         val overlay = espOverlay
         if (espEnabled && MinecraftVersionCompatibility.hasEspProfile()) {
@@ -276,6 +274,13 @@ class MinecraftActivity : MainActivity() {
         } else {
             overlay?.hide()
         }
+    }
+
+    fun applyFriendsPreference() {
+        if (isFinishing || isDestroyed) return
+        val manager = InbuiltModManager.getInstance(this)
+        val friendsEnabled = manager.isModMenuEnabled &&
+            manager.resolveInbuiltModEnabled(ModIds.FRIENDS, false)
         // Friends is its own native hook module (FriendsMod -> friends.cpp):
         // it highlights only the listed nicknames, independently of ESP.
         FriendsMod.setFriends(manager.friends)
