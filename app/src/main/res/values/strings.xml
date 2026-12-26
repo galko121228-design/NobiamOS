@@ -1019,10 +1019,10 @@ Migration must complete before Nobiam can continue.</string>
 
     <!-- Friends -->
     <string name="inbuilt_mod_friends">Friends</string>
-    <string name="inbuilt_mod_friends_desc">Highlights friends in ESP so you can tell them from enemies in a fight: friends are drawn green with a FRIEND tag under the box, everyone else red. Turn the module off to get the classic white ESP back. Works together with the ESP module.</string>
+    <string name="inbuilt_mod_friends_desc">Highlights the friends you choose right in the game, with or without ESP: a green frame, nickname and FRIEND badge follow each friend on screen. Other players are not shown by this module. Add, edit or remove friends in the module settings. Verified for Minecraft 1.21.80 only; stays disabled on other builds.</string>
     <string name="mod_config_friends_edit">Edit Friends List</string>
     <string name="friends_dialog_title">Friends</string>
-    <string name="friends_dialog_hint">Nicknames exactly as shown in game (without formatting codes). Friends are green with a FRIEND tag in ESP; everyone else is red while this module is on.</string>
+    <string name="friends_dialog_hint">Nicknames exactly as shown in game (without formatting codes). This module works on its own: friends are shown in green with a FRIEND badge, other players are ignored. ESP, if enabled separately, shows everyone in white.</string>
     <string name="friends_add_button">Add Friend</string>
     <string name="friends_close">Close</string>
     <string name="friends_empty">No friends yet. Tap "Add Friend" to add the first nickname.</string>

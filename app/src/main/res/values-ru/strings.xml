@@ -1006,10 +1006,10 @@
 
     <!-- Friends -->
     <string name="inbuilt_mod_friends">Друзья</string>
-    <string name="inbuilt_mod_friends_desc">Подсвечивает друзей в ESP, чтобы в замесе отличать их от врагов: друзья рисуются зелёным с меткой FRIEND под рамкой, все остальные — красным. Выключите модуль — ESP вернётся к обычному белому виду. Работает вместе с модулем ESP.</string>
+    <string name="inbuilt_mod_friends_desc">Подсвечивает выбранных тобой друзей прямо в игре, с ESP или без него: зелёная рамка, ник и метка «ДРУГ» следуют за каждым другом на экране. Остальных игроков этот модуль не показывает. Список друзей настраивается в настройках модуля. Проверено только для Minecraft 1.21.80; на других сборках модуль остаётся выключенным.</string>
     <string name="mod_config_friends_edit">Настроить список друзей</string>
     <string name="friends_dialog_title">Друзья</string>
-    <string name="friends_dialog_hint">Ники точно как в игре (без цветовых кодов). В ESP друзья — зелёные с меткой FRIEND, остальные — красные, пока модуль включён.</string>
+    <string name="friends_dialog_hint">Ники точно как в игре (без цветовых кодов). Модуль работает сам по себе: друзья показываются зелёными с меткой «ДРУГ», остальные игроки не выделяются. Включённый отдельно ESP показывает всех белым.</string>
     <string name="friends_add_button">Добавить друга</string>
     <string name="friends_close">Закрыть</string>
     <string name="friends_empty">Друзей пока нет. Нажмите «Добавить друга», чтобы вписать первый ник.</string>
@@ -1020,5 +1020,5 @@
     <string name="friends_duplicate">Такой ник уже есть в списке</string>
     <string name="friends_delete_title">Удалить друга?</string>
     <string name="friends_delete_message">Убрать «%1$s» из списка друзей?</string>
-    <string name="esp_friend_tag">FRIEND</string>
+    <string name="esp_friend_tag">ДРУГ</string>
 </resources>

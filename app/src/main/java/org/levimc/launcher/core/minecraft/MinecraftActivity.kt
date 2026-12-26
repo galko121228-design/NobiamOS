@@ -263,15 +263,20 @@ class MinecraftActivity : MainActivity() {
             manager.resolveInbuiltModEnabled(ModIds.ESP, false)
         val friendsEnabled = manager.isModMenuEnabled &&
             manager.resolveInbuiltModEnabled(ModIds.FRIENDS, false)
-        EspMod.setEnabled(espEnabled)
+        val friends = if (friendsEnabled) manager.friends else emptyList()
+        // Friends is its own module: it needs the same name-tag feed as ESP and
+        // runs the overlay even when ESP is off.
+        val anyEnabled = espEnabled || friendsEnabled
+        EspMod.setEnabled(anyEnabled)
         val overlay = espOverlay
-        if (espEnabled && MinecraftVersionCompatibility.hasEspProfile()) {
+        if (anyEnabled && MinecraftVersionCompatibility.hasEspProfile()) {
             ensureEspOverlay()
         } else {
             overlay?.hide()
         }
-        // Friends module: friends green with a tag, everyone else red; off -> classic white ESP.
-        espOverlay?.setFriendHighlight(friendsEnabled, if (friendsEnabled) manager.friends else emptyList())
+        // ESP: everyone in the classic white look. Friends: only listed players,
+        // in green with a FRIEND badge; with both on friends stay green.
+        espOverlay?.updateModules(espEnabled, friendsEnabled, friends)
     }
 
     fun applyDeathPointPreference() {

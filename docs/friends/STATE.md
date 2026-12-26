@@ -2,10 +2,11 @@
 
 ## What it is
 
-Inbuilt module `friends` ("Friends"). It has no window of its own: while it is
-on together with ESP, ESP colors other players by the friends list — friends
-green with a `FRIEND` tag under the body box, everyone else red. With the
-module off ESP keeps its classic white look.
+Standalone inbuilt module `friends` ("Friends"). It works on its own, without
+ESP: the players on the friends list are highlighted in the game with a green
+frame, their nickname and a `FRIEND` badge (RU: `ДРУГ`) under the frame.
+Other players are not drawn by this module. If ESP is also enabled, ESP keeps
+its classic white look for everyone and friends stay green.
 
 ## Data
 
@@ -25,18 +26,27 @@ module off ESP keeps its classic white look.
   `friends_name_required`, duplicate -> `friends_duplicate`), saves
   immediately and calls `InbuiltOverlayManager.onFriendsChanged()`.
 
-## ESP integration
+## Native feed and overlay
 
-- `EspOverlay.setFriendHighlight(boolean enabled, List<String> friends)`:
-  stores the switch and a set of friend keys; the render thread reads volatile
-  fields per frame.
-- `MinecraftActivity.applyEspPreference()` reads ESP + Friends state and calls
-  `EspOverlay.setFriendHighlight(friendsEnabled, manager.getFriends())`
-  (Kotlin `manager.friends`). It is invoked on module toggles and after the
-  friends list changes.
-- Colors: friend `0xFF5CF06A` / fill `0x2A5CF06A`, enemy `0xFFFF5B5B` /
-  fill `0x2AFF5B5B`; `FRIEND` badge in `esp_friend_tag`. Armor row colors stay
-  by material.
+- The module reuses the ESP name-tag feed (`EspMod`, hook on
+  `HudNameTagRenderer::render`, 1.21.80 profile only, fail closed on other
+  builds): the native side publishes each remote player's tag rectangle, name
+  and armor; `EspMod.setEnabled(true)` is called when **either** ESP or
+  Friends is enabled.
+- `EspOverlay.updateModules(boolean espEnabled, boolean friendsEnabled,
+  List<String> friends)` stores volatile flags + a set of friend keys. Per
+  frame: an entry is drawn when `espEnabled` or it matches the friends list;
+  friend entries use green (`0xFF5CF06A` stroke, `0x2A5CF06A` fill) and the
+  FRIEND badge, all other entries use the classic ESP white (`ESP_FILL
+  0x141A1A1A`). The armor row is drawn only while ESP is on; Friends alone
+  draws just the frame, name and badge.
+- `MinecraftActivity.applyEspPreference()` reads both modules, enables the
+  native feed when either is on, shows the overlay when either is on and the
+  device has the ESP profile (same overlay window is reused), hides it when
+  both are off. It is invoked on module toggles and after the friends list
+  changes.
+- On boot `applyEspPreference()` runs from `onResume`; pause hides the overlay
+  (`setActive(false)` in `onPause`).
 
 ## Wiring
 
@@ -47,11 +57,13 @@ restore, `handleModToggle`, `showFriendsEditor`, `onFriendsChanged`),
 
 ## Build
 
-CI run `51974719260` for `e77924c` (Android CI): success.
+CI run `51974719260` for `e77924c` (first version, ESP-only): success.
+Standalone version: build status to be filled after CI.
 
 ## Not yet verified in game
 
-- How the name in the ESP tag looks on a specific server (prefixes or colored
+- Friends alone (ESP off): green frame + name + badge for listed players.
+- How the name in the tag looks on a specific server (prefixes or colored
   text would need exact names in the list; matching is exact modulo case and
   `§` codes).
-- Readability of the red/green palette in game.
+- Both modules on: friends green, others white.

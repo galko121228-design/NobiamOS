@@ -55,9 +55,8 @@ public final class EspOverlay {
     private static final float MIN_TAG_HEIGHT = 2f;
     /** Colors used while the Friends module is on. */
     private static final int FRIEND_COLOR = 0xFF5CF06A;
-    private static final int ENEMY_COLOR = 0xFFFF5B5B;
     private static final int FRIEND_FILL = 0x2A5CF06A;
-    private static final int ENEMY_FILL = 0x2AFF5B5B;
+    private static final int ESP_FILL = 0x141A1A1A;
 
     private final Activity activity;
     private final WindowManager windowManager;
@@ -69,8 +68,14 @@ public final class EspOverlay {
     private final byte[] names = new byte[EspMod.MAX_ENTRIES * EspMod.NAME_STRIDE];
     private final String[] nameStrings = new String[EspMod.MAX_ENTRIES];
     private int entryCount;
-    /** Friends module state: when on, friends are green (with a tag) and everyone else red. */
-    private volatile boolean friendHighlight;
+    /**
+     * Module state. ESP shows every other player in the classic white look.
+     * Friends is independent of ESP: it only marks the players on the friends
+     * list (green frame, name and FRIEND badge). With both on, friends are
+     * green and everyone else keeps the classic white ESP look.
+     */
+    private volatile boolean espEnabled;
+    private volatile boolean friendsEnabled;
     private volatile Set<String> friendKeys = Collections.emptySet();
 
     private volatile EspView overlayView;
@@ -245,11 +250,11 @@ public final class EspOverlay {
     }
 
     /**
-     * Friends module: when enabled, players on the list are drawn in green with a
-     * FRIEND tag under the box, every other player in red. When disabled ESP keeps
-     * its classic white look.
+     * Applies the ESP and Friends module state. Either module can run on its
+     * own: ESP draws all known players in white, Friends draws only the listed
+     * players in green with a FRIEND badge.
      */
-    public void setFriendHighlight(boolean enabled, List<String> friends) {
+    public void updateModules(boolean espEnabled, boolean friendsEnabled, List<String> friends) {
         Set<String> keys = new HashSet<>();
         if (friends != null) {
             for (String friend : friends) {
@@ -258,7 +263,8 @@ public final class EspOverlay {
             }
         }
         friendKeys = keys;
-        friendHighlight = enabled;
+        this.friendsEnabled = friendsEnabled;
+        this.espEnabled = espEnabled;
         EspView view = overlayView;
         if (view != null) view.invalidate();
     }
@@ -293,6 +299,8 @@ public final class EspOverlay {
                 entryCount = Math.min(count, EspMod.MAX_ENTRIES);
             }
         }
+        // Friends only: nothing to draw when neither module is on.
+        if (!espEnabled && !friendsEnabled) entryCount = 0;
         // Positions change every frame, so always redraw while entries exist.
         view.invalidate();
     }
@@ -382,10 +390,12 @@ public final class EspOverlay {
                         Math.max(MIN_TEXT_SIZE, Math.min(MAX_TEXT_SIZE, tagHeight * TEXT_SCALE));
 
                 final String name = nameStrings[i];
-                final boolean highlight = friendHighlight;
-                final boolean isFriend = highlight && FriendNames.matches(name, friendKeys);
-                final int boxColor = !highlight ? Color.WHITE : (isFriend ? FRIEND_COLOR : ENEMY_COLOR);
-                final int fillColor = !highlight ? 0x141A1A1A : (isFriend ? FRIEND_FILL : ENEMY_FILL);
+                final boolean esp = espEnabled;
+                final boolean isFriend = friendsEnabled && FriendNames.matches(name, friendKeys);
+                // ESP draws every player; Friends draws only the listed players.
+                if (!esp && !isFriend) continue;
+                final int boxColor = isFriend ? FRIEND_COLOR : Color.WHITE;
+                final int fillColor = isFriend ? FRIEND_FILL : ESP_FILL;
 
                 // Body box right below the tag: the player's head is just
                 // under the name tag, so the silhouette starts there. It is
@@ -400,7 +410,7 @@ public final class EspOverlay {
                 boxPaint.setColor(fillColor);
                 canvas.drawRoundRect(boxRect, 3f, 3f, boxPaint);
                 boxPaint.setStyle(Paint.Style.STROKE);
-                boxPaint.setStrokeWidth(highlight ? 2.5f : 2f);
+                boxPaint.setStrokeWidth(isFriend ? 2.5f : 2f);
                 boxPaint.setColor(boxColor);
                 canvas.drawRoundRect(boxRect, 3f, 3f, boxPaint);
 
@@ -428,6 +438,7 @@ public final class EspOverlay {
                     textPaint.setColor(boxColor);
                 }
 
+                if (!esp) continue;  // armor belongs to ESP; Friends only highlights
                 final float square = Math.max(4f, textSize * ARMOR_SCALE);
                 final float armorY = boxTop + boxHeight - square * 1.6f;
                 int drawn = 0;
