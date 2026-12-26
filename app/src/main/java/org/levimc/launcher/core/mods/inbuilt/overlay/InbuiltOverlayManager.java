@@ -19,6 +19,7 @@ import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoTotemMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.DeathPointMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.EspMod;
+import org.levimc.launcher.core.mods.inbuilt.nativemod.FriendsMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NoRenderMod;
 
@@ -241,10 +242,13 @@ public class InbuiltOverlayManager {
             return;
         }
         if (ModIds.FRIENDS.equals(modId)) {
-            // No window of its own: friends only change how ESP colors other players.
+            // Own hook module (FriendsMod + FriendsOverlay): highlights only the
+            // listed nicknames and does not depend on ESP.
             modActiveStates.put(modId, enabled);
             if (activity instanceof MinecraftActivity game) {
-                game.applyEspPreference();
+                game.applyFriendsPreference();
+            } else {
+                FriendsMod.setEnabled(enabled);
             }
             return;
         }
@@ -1224,10 +1228,10 @@ public class InbuiltOverlayManager {
         FriendsEditorDialog.show(activity, this);
     }
 
-    /** Re-applies ESP coloring after the friends list or the Friends switch changed. */
+    /** Pushes the friends list and switch to the native Friends hook. */
     public void onFriendsChanged() {
         if (activity instanceof MinecraftActivity game) {
-            game.applyEspPreference();
+            game.applyFriendsPreference();
         }
     }
 

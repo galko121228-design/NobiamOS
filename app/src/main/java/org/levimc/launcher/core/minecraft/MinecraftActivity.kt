@@ -26,6 +26,7 @@ import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoTotemMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.DeathPointMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FpsMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.EspMod
+import org.levimc.launcher.core.mods.inbuilt.nativemod.FriendsMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NametagMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NoRenderMod
@@ -34,6 +35,7 @@ import org.levimc.launcher.core.mods.inbuilt.model.ModIds
 import org.levimc.launcher.core.mods.inbuilt.overlay.InbuiltOverlayManager
 import org.levimc.launcher.core.mods.inbuilt.overlay.DeathPointOverlay
 import org.levimc.launcher.core.mods.inbuilt.overlay.EspOverlay
+import org.levimc.launcher.core.mods.inbuilt.overlay.FriendsOverlay
 import org.levimc.launcher.core.mods.inbuilt.overlay.NametagOverlay
 import org.levimc.launcher.core.mods.inbuilt.overlay.VirtualCursorMod
 import org.levimc.launcher.preloader.PreloaderInput
@@ -50,6 +52,7 @@ class MinecraftActivity : MainActivity() {
     private var overlayManager: InbuiltOverlayManager? = null
     private var nametagOverlay: NametagOverlay? = null
     private var espOverlay: EspOverlay? = null
+    private var friendsOverlay: FriendsOverlay? = null
     private var deathPointOverlay: DeathPointOverlay? = null
     private var normalExitPrepared = false
     private var normalExitRestartScheduled = false
@@ -185,6 +188,8 @@ class MinecraftActivity : MainActivity() {
         NoRenderMod.setEnabled(false)
         EspMod.setEnabled(false)
         espOverlay?.hide()
+        FriendsMod.setEnabled(false)
+        friendsOverlay?.hide()
         DeathPointMod.setEnabled(false)
         deathPointOverlay?.hide()
         AutoClickerMod.setArmed(false)
@@ -224,6 +229,7 @@ class MinecraftActivity : MainActivity() {
         applyAutoClickerPreference()
         applyNoRenderPreference()
         applyEspPreference()
+        applyFriendsPreference()
         applyDeathPointPreference()
         ensureNametag()
         if (InbuiltModManager.getInstance(this).isModMenuEnabled) {
@@ -263,20 +269,39 @@ class MinecraftActivity : MainActivity() {
             manager.resolveInbuiltModEnabled(ModIds.ESP, false)
         val friendsEnabled = manager.isModMenuEnabled &&
             manager.resolveInbuiltModEnabled(ModIds.FRIENDS, false)
-        val friends = if (friendsEnabled) manager.friends else emptyList()
-        // Friends is its own module: it needs the same name-tag feed as ESP and
-        // runs the overlay even when ESP is off.
-        val anyEnabled = espEnabled || friendsEnabled
-        EspMod.setEnabled(anyEnabled)
+        EspMod.setEnabled(espEnabled)
         val overlay = espOverlay
-        if (anyEnabled && MinecraftVersionCompatibility.hasEspProfile()) {
+        if (espEnabled && MinecraftVersionCompatibility.hasEspProfile()) {
             ensureEspOverlay()
         } else {
             overlay?.hide()
         }
-        // ESP: everyone in the classic white look. Friends: only listed players,
-        // in green with a FRIEND badge; with both on friends stay green.
-        espOverlay?.updateModules(espEnabled, friendsEnabled, friends)
+        // Friends is its own native hook module (FriendsMod -> friends.cpp):
+        // it highlights only the listed nicknames, independently of ESP.
+        FriendsMod.setFriends(manager.friends)
+        FriendsMod.setEnabled(friendsEnabled)
+        val friendsView = friendsOverlay
+        if (friendsEnabled && MinecraftVersionCompatibility.hasEspProfile()) {
+            ensureFriendsOverlay()
+        } else {
+            friendsView?.hide()
+        }
+    }
+
+    /**
+     * Friends overlay: a full-screen passive window that draws the green frame,
+     * nickname and badge of the players on the friends list (see [FriendsMod]).
+     */
+    private fun ensureFriendsOverlay() {
+        if (isFinishing || isDestroyed) return
+        if (!MinecraftVersionCompatibility.hasEspProfile()) return
+        val surface = mSurfaceView ?: window.decorView
+        val overlay = friendsOverlay ?: FriendsOverlay(this, surface) {
+            isKeyboardInputActive()
+        }.also { friendsOverlay = it }
+        overlay.setGameSurface(surface)
+        overlay.setActive(true)
+        overlay.show()
     }
 
     fun applyDeathPointPreference() {
@@ -514,6 +539,7 @@ class MinecraftActivity : MainActivity() {
         overlayManager?.setResumed(false)
         nametagOverlay?.setActive(false)
         espOverlay?.setActive(false)
+        friendsOverlay?.setActive(false)
         deathPointOverlay?.setActive(false)
         val shouldRestartAfterNormalExit = shouldRestartAfterNormalExit()
         if (shouldRestartAfterNormalExit) {
@@ -547,6 +573,9 @@ class MinecraftActivity : MainActivity() {
         espOverlay?.hide()
         espOverlay = null
         EspMod.setEnabled(false)
+        friendsOverlay?.hide()
+        friendsOverlay = null
+        FriendsMod.setEnabled(false)
         deathPointOverlay?.hide()
         deathPointOverlay = null
         DeathPointMod.setEnabled(false)

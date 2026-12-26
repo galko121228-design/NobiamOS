@@ -26,27 +26,37 @@ its classic white look for everyone and friends stay green.
   `friends_name_required`, duplicate -> `friends_duplicate`), saves
   immediately and calls `InbuiltOverlayManager.onFriendsChanged()`.
 
-## Native feed and overlay
+## Native hook and overlay
 
-- The module reuses the ESP name-tag feed (`EspMod`, hook on
-  `HudNameTagRenderer::render`, 1.21.80 profile only, fail closed on other
-  builds): the native side publishes each remote player's tag rectangle, name
-  and armor; `EspMod.setEnabled(true)` is called when **either** ESP or
-  Friends is enabled.
-- `EspOverlay.updateModules(boolean espEnabled, boolean friendsEnabled,
-  List<String> friends)` stores volatile flags + a set of friend keys. Per
-  frame: an entry is drawn when `espEnabled` or it matches the friends list;
-  friend entries use green (`0xFF5CF06A` stroke, `0x2A5CF06A` fill) and the
-  FRIEND badge, all other entries use the classic ESP white (`ESP_FILL
-  0x141A1A1A`). The armor row is drawn only while ESP is on; Friends alone
-  draws just the frame, name and badge.
-- `MinecraftActivity.applyEspPreference()` reads both modules, enables the
-  native feed when either is on, shows the overlay when either is on and the
-  device has the ESP profile (same overlay window is reused), hides it when
-  both are off. It is invoked on module toggles and after the friends list
-  changes.
-- On boot `applyEspPreference()` runs from `onResume`; pause hides the overlay
-  (`setActive(false)` in `onPause`).
+- Own native module: `friends/friends.cpp` (own JNI class `FriendsMod`, log
+  tag `LeviFriends`). It does **not** use the ESP feed and does not change
+  anything ESP draws.
+- Hook: its own detour on `HudNameTagRenderer::render` (vtable slot 17 of
+  `15NameTagRenderer`, RVA `0x5e0c8f0`, prologue + body pattern verified
+  byte-for-byte on the 1.21.80 profile, `HookPriority::High`, chained with the
+  nametag/ESP detours). Fail closed on any other build (`hasEspProfile()`).
+- Inside the detour after the original call: actor = `*(ctx + 0x10)`; RTTI
+  type name must be exactly `6Player` (own `11LocalPlayer` and mobs ignored).
+  Nickname is read from `[actor + 0xf0]` (C string, copied with
+  `process_vm_readv` so an unmapped pointer cannot crash the render thread)
+  with a fallback to the formatted string at `renderer + 0x10` (same reader as
+  ESP). Both candidates are normalized like `FriendNames.key` (`§` codes
+  dropped, whitespace collapsed/trimmed, ASCII lowercase) and compared with
+  the native key set pushed via `nativeSetFriends(String[])`.
+- The detour never modifies game memory and never calls game functions; it
+  only reads and copies (actor, tag rect from the 6th argument, name) into a
+  small snapshot mutex-guarded table (max 24 entries, stale after 250 ms).
+- Java overlay `FriendsOverlay` (own class, not `EspOverlay`): each frame polls
+  `FriendsMod.nativeFillFriends(rects, names)` and draws a green frame
+  (`0xFF5CF06A` stroke, `0x2A5CF06A` fill), the nickname and the FRIEND badge
+  (`esp_friend_tag`) for every published entry. Works with ESP off; ESP, if
+  enabled separately, keeps its classic white look for everyone.
+- `MinecraftActivity.applyFriendsPreference()` reads `ModIds.FRIENDS` +
+  `manager.friends`, pushes the list via `FriendsMod.setFriends(...)`, enables
+  the hook (`FriendsMod.setEnabled`), shows `FriendsOverlay` when the device
+  has the ESP profile and hides it otherwise. Runs from `onResume`, module
+  toggles and after the friends list changes; `onPause` sets the overlay
+  inactive; `onDestroy`/`stopInbuiltModServices` disable the module.
 
 ## Wiring
 
@@ -59,11 +69,14 @@ restore, `handleModToggle`, `showFriendsEditor`, `onFriendsChanged`),
 
 CI run `51976944873` for `608fb11` (standalone Friends module, Android CI):
 success. First version (`e77924c`, run `51974719260`, ESP-only): success.
+v3 (own hook `friends.cpp` + `FriendsMod` + `FriendsOverlay`): pending CI.
 
 ## Not yet verified in game
 
 - Friends alone (ESP off): green frame + name + badge for listed players.
-- How the name in the tag looks on a specific server (prefixes or colored
-  text would need exact names in the list; matching is exact modulo case and
-  `§` codes).
+- That the nickname really lives at `[actor + 0xf0]` in this build and the
+  fallback `renderer + 0x10` still matches the formatted name (if neither
+  matches, friends are simply not drawn — no crash risk).
+- That the 6th render argument really holds the vanilla `[x0,x1,y0,y1]` HUD
+  quad (same assumption as ESP).
 - Both modules on: friends green, others white.
