@@ -29,6 +29,7 @@ public final class InbuiltModuleProvider {
     private static final String CFG_AUTO_CLICKER_MIN_CPS = "auto_clicker_min_cps";
     private static final String CFG_AUTO_CLICKER_MAX_CPS = "auto_clicker_max_cps";
     private static final String CFG_MACROS_EDIT = "macros_edit";
+    private static final String CFG_FRIENDS_EDIT = "friends_edit";
 
     private InbuiltModuleProvider() {
     }
@@ -90,6 +91,9 @@ public final class InbuiltModuleProvider {
         mods.add(create(activity, manager, overlayManager, ModIds.ESP,
                 R.string.inbuilt_mod_esp, R.string.inbuilt_mod_esp_desc,
                 groupName));
+        mods.add(create(activity, manager, overlayManager, ModIds.FRIENDS,
+                R.string.inbuilt_mod_friends, R.string.inbuilt_mod_friends_desc,
+                groupName));
         mods.add(create(activity, manager, overlayManager, ModIds.DEATH_POINT,
                 R.string.inbuilt_mod_death_point, R.string.inbuilt_mod_death_point_desc,
                 groupName));
@@ -140,7 +144,8 @@ public final class InbuiltModuleProvider {
         List<UnifiedMod.ConfigEntry> configs = new ArrayList<>();
         if (!ModIds.FPS_UNLOCK.equals(modId) && !ModIds.FULLBRIGHT.equals(modId)
                 && !ModIds.AUTO_TOTEM.equals(modId) && !ModIds.NO_RENDER.equals(modId)
-                && !ModIds.ESP.equals(modId) && !ModIds.DEATH_POINT.equals(modId)) {
+                && !ModIds.ESP.equals(modId) && !ModIds.FRIENDS.equals(modId)
+                && !ModIds.DEATH_POINT.equals(modId)) {
             configs.add(config(CFG_OVERLAY_SIZE,
                     context.getString(R.string.mod_config_overlay_button_size_dp),
                     UnifiedMod.ConfigType.SLIDER_INT,
@@ -168,6 +173,11 @@ public final class InbuiltModuleProvider {
         if (ModIds.MACROS.equals(modId)) {
             configs.add(config(CFG_MACROS_EDIT,
                     context.getString(R.string.mod_config_macros_edit),
+                    UnifiedMod.ConfigType.BUTTON,
+                    "", "", "", ""));
+        } else if (ModIds.FRIENDS.equals(modId)) {
+            configs.add(config(CFG_FRIENDS_EDIT,
+                    context.getString(R.string.mod_config_friends_edit),
                     UnifiedMod.ConfigType.BUTTON,
                     "", "", "", ""));
         } else if (ModIds.AUTO_SPRINT.equals(modId)) {
@@ -291,6 +301,11 @@ public final class InbuiltModuleProvider {
             case CFG_MACROS_EDIT: {
                 InbuiltOverlayManager overlayManager = InbuiltOverlayManager.getInstance();
                 if (overlayManager != null) overlayManager.showMacrosEditor();
+                break;
+            }
+            case CFG_FRIENDS_EDIT: {
+                InbuiltOverlayManager overlayManager = InbuiltOverlayManager.getInstance();
+                if (overlayManager != null) overlayManager.showFriendsEditor();
                 break;
             }
             default:

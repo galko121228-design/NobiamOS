@@ -1016,4 +1016,22 @@ Migration must complete before Nobiam can continue.</string>
     <string name="hub_delete">Delete</string>
     <string name="hub_delete_confirm">Delete version %1$s? Its worlds will be saved to backups.</string>
     <string name="minecraft_loading_version" translatable="false">Minecraft %1$s</string>
+
+    <!-- Friends -->
+    <string name="inbuilt_mod_friends">Friends</string>
+    <string name="inbuilt_mod_friends_desc">Highlights friends in ESP so you can tell them from enemies in a fight: friends are drawn green with a FRIEND tag under the box, everyone else red. Turn the module off to get the classic white ESP back. Works together with the ESP module.</string>
+    <string name="mod_config_friends_edit">Edit Friends List</string>
+    <string name="friends_dialog_title">Friends</string>
+    <string name="friends_dialog_hint">Nicknames exactly as shown in game (without formatting codes). Friends are green with a FRIEND tag in ESP; everyone else is red while this module is on.</string>
+    <string name="friends_add_button">Add Friend</string>
+    <string name="friends_close">Close</string>
+    <string name="friends_empty">No friends yet. Tap "Add Friend" to add the first nickname.</string>
+    <string name="friends_add_title">New Friend</string>
+    <string name="friends_edit_title">Edit Friend</string>
+    <string name="friends_nickname_hint">Player nickname</string>
+    <string name="friends_name_required">Enter a nickname</string>
+    <string name="friends_duplicate">This nickname is already on the list</string>
+    <string name="friends_delete_title">Delete friend?</string>
+    <string name="friends_delete_message">Remove "%1$s" from the friends list?</string>
+    <string name="esp_friend_tag">FRIEND</string>
 </resources>

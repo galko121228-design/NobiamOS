@@ -1003,4 +1003,22 @@
     <string name="macros_action_required">Введите команду или сообщение</string>
     <string name="macros_delete_title">Удалить макрос?</string>
     <string name="macros_delete_message">Удалить кнопку «%1$s»?</string>
+
+    <!-- Friends -->
+    <string name="inbuilt_mod_friends">Друзья</string>
+    <string name="inbuilt_mod_friends_desc">Подсвечивает друзей в ESP, чтобы в замесе отличать их от врагов: друзья рисуются зелёным с меткой FRIEND под рамкой, все остальные — красным. Выключите модуль — ESP вернётся к обычному белому виду. Работает вместе с модулем ESP.</string>
+    <string name="mod_config_friends_edit">Настроить список друзей</string>
+    <string name="friends_dialog_title">Друзья</string>
+    <string name="friends_dialog_hint">Ники точно как в игре (без цветовых кодов). В ESP друзья — зелёные с меткой FRIEND, остальные — красные, пока модуль включён.</string>
+    <string name="friends_add_button">Добавить друга</string>
+    <string name="friends_close">Закрыть</string>
+    <string name="friends_empty">Друзей пока нет. Нажмите «Добавить друга», чтобы вписать первый ник.</string>
+    <string name="friends_add_title">Новый друг</string>
+    <string name="friends_edit_title">Изменить друга</string>
+    <string name="friends_nickname_hint">Ник игрока</string>
+    <string name="friends_name_required">Введите ник</string>
+    <string name="friends_duplicate">Такой ник уже есть в списке</string>
+    <string name="friends_delete_title">Удалить друга?</string>
+    <string name="friends_delete_message">Убрать «%1$s» из списка друзей?</string>
+    <string name="esp_friend_tag">FRIEND</string>
 </resources>

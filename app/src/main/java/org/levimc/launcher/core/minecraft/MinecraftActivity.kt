@@ -259,15 +259,19 @@ class MinecraftActivity : MainActivity() {
     fun applyEspPreference() {
         if (isFinishing || isDestroyed) return
         val manager = InbuiltModManager.getInstance(this)
-        val enabled = manager.isModMenuEnabled &&
+        val espEnabled = manager.isModMenuEnabled &&
             manager.resolveInbuiltModEnabled(ModIds.ESP, false)
-        EspMod.setEnabled(enabled)
+        val friendsEnabled = manager.isModMenuEnabled &&
+            manager.resolveInbuiltModEnabled(ModIds.FRIENDS, false)
+        EspMod.setEnabled(espEnabled)
         val overlay = espOverlay
-        if (enabled && MinecraftVersionCompatibility.hasEspProfile()) {
+        if (espEnabled && MinecraftVersionCompatibility.hasEspProfile()) {
             ensureEspOverlay()
         } else {
             overlay?.hide()
         }
+        // Friends module: friends green with a tag, everyone else red; off -> classic white ESP.
+        espOverlay?.setFriendHighlight(friendsEnabled, if (friendsEnabled) manager.friends else emptyList())
     }
 
     fun applyDeathPointPreference() {

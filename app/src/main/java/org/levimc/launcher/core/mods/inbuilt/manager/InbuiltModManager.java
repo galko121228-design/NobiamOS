@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.view.KeyEvent;
 
+import org.levimc.launcher.core.mods.inbuilt.model.FriendNames;
 import org.levimc.launcher.core.mods.inbuilt.model.MacroEntry;
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds;
 
@@ -21,6 +22,7 @@ public class InbuiltModManager {
     private static final String KEY_FPS_UNLOCK_MENU_OPT_IN = "fps_unlock_menu_opt_in";
     private static final String KEY_QUICK_DROP_MENU_OPT_IN = "quick_drop_menu_opt_in";
     private static final String KEY_MACROS_JSON = "macros_json";
+    private static final String KEY_FRIENDS_JSON = "friends_json";
     private static final String KEY_NOTIFICATIONS_ENABLED = "notifications_enabled";
     private static final String KEY_MOD_MENU_OPACITY = "mod_menu_opacity";
     private static final String KEY_MOD_MENU_BUTTON_OPACITY = "mod_menu_button_opacity";
@@ -147,6 +149,40 @@ public class InbuiltModManager {
         macros.add(new MacroEntry("spawn", "Spawn", "/spawn"));
         macros.add(new MacroEntry("tpa", "TPA", "/tpa "));
         return macros;
+    }
+
+    /** Saved friend nicknames (display form, unique case-insensitively, in list order). */
+    public List<String> getFriends() {
+        String raw = prefs.getString(KEY_FRIENDS_JSON, null);
+        if (raw == null) return new ArrayList<>();
+        List<String> friends = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        try {
+            org.json.JSONArray array = new org.json.JSONArray(raw);
+            for (int i = 0; i < array.length(); i++) {
+                String name = FriendNames.sanitize(array.optString(i, ""));
+                String key = FriendNames.key(name);
+                if (key.isEmpty() || !seen.add(key)) continue;
+                friends.add(name);
+            }
+        } catch (Exception ignored) {
+            return new ArrayList<>();
+        }
+        return friends;
+    }
+
+    public void saveFriends(List<String> friends) {
+        org.json.JSONArray array = new org.json.JSONArray();
+        Set<String> seen = new HashSet<>();
+        if (friends != null) {
+            for (String raw : friends) {
+                String name = FriendNames.sanitize(raw);
+                String key = FriendNames.key(name);
+                if (key.isEmpty() || !seen.add(key)) continue;
+                array.put(name);
+            }
+        }
+        prefs.edit().putString(KEY_FRIENDS_JSON, array.toString()).apply();
     }
 
     public int getOverlayButtonSize(String modId) {

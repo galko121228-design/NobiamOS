@@ -125,6 +125,7 @@ public class InbuiltOverlayManager {
         modActiveStates.put(ModIds.AUTO_CLICKER, false);
         modActiveStates.put(ModIds.NO_RENDER, false);
         modActiveStates.put(ModIds.ESP, false);
+        modActiveStates.put(ModIds.FRIENDS, false);
         modActiveStates.put(ModIds.DEATH_POINT, false);
         modActiveStates.put(ModIds.MACROS, false);
         modActiveStates.put(ModIds.SNAPLOOK, false);
@@ -180,6 +181,7 @@ public class InbuiltOverlayManager {
         restorePersistedInbuiltModState(manager, ModIds.AUTO_CLICKER);
         restorePersistedInbuiltModState(manager, ModIds.NO_RENDER);
         restorePersistedInbuiltModState(manager, ModIds.ESP);
+        restorePersistedInbuiltModState(manager, ModIds.FRIENDS);
         restorePersistedInbuiltModState(manager, ModIds.DEATH_POINT);
         restorePersistedInbuiltModState(manager, ModIds.MACROS);
         restorePersistedInbuiltModState(manager, ModIds.SNAPLOOK);
@@ -235,6 +237,14 @@ public class InbuiltOverlayManager {
                 game.applyEspPreference();
             } else {
                 EspMod.setEnabled(enabled);
+            }
+            return;
+        }
+        if (ModIds.FRIENDS.equals(modId)) {
+            // No window of its own: friends only change how ESP colors other players.
+            modActiveStates.put(modId, enabled);
+            if (activity instanceof MinecraftActivity game) {
+                game.applyEspPreference();
             }
             return;
         }
@@ -1208,6 +1218,17 @@ public class InbuiltOverlayManager {
 
     public void showMacrosEditor() {
         MacroEditorDialog.show(activity, this);
+    }
+
+    public void showFriendsEditor() {
+        FriendsEditorDialog.show(activity, this);
+    }
+
+    /** Re-applies ESP coloring after the friends list or the Friends switch changed. */
+    public void onFriendsChanged() {
+        if (activity instanceof MinecraftActivity game) {
+            game.applyEspPreference();
+        }
     }
 
     /** Rebuilds the floating buttons after the macro list changed in the editor. */
