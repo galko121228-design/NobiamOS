@@ -33,6 +33,14 @@
 // memory and calls getItem on the render thread (the same call the HUD
 // makes); the component lookup is wrapped in try/catch like in the armor
 // module because it can throw while a world is being torn down.
+//
+// ESP v2 (variant B) adds a real 3D x-ray: while ActorRenderer::render
+// (vtable slot 6 of "11MobRenderer", 0x61e5ac0) draws a remote player, the
+// material-state hook at 0xcf6d23c temporarily ORs DisableDepthTest |
+// DisableDepthWrite (0x0041) into the per-draw material state, so the model
+// (body, armor, held items) is drawn through walls. The two extra hooks
+// resolve and byte-verify independently; if they fail, the overlay from v1
+// keeps working. See the block comment above slot6Detour.
 
 #include <android/log.h>
 #include <dlfcn.h>
@@ -255,6 +263,130 @@ bool isRemotePlayer(uintptr_t actor) {
         }
     }
     return false;
+}
+
+// ---- ESP v2: 3D x-ray (variant B) -----------------------------------------
+//
+// Bracket: ActorRenderer::render, vtable slot 6 of "11MobRenderer" (RVA
+// 0x61e5ac0). No renderer in 1.21.80 overrides it, so it wraps the draw of
+// every actor (body, armor, held items, nametag). The actor being drawn is
+// the first word of the third argument; the original entry starts with
+//   ldr x20, [x2]; cbz x20; ldr x8, [x20]; ldr x8, [x8, #0x188]; blr x8
+// and uses that pointer again for the AABB and the name tag. Only the three
+// integer argument registers x0..x2 are read by the function.
+//
+// Flag patch: the material state setter 0xcf6d23c is hooked. Its arguments
+// are x0 = render context, x1 = pointer to the 0x45-byte material state
+// (built on the caller's stack by 0xd016a48). The setter calls 0xcf6a510,
+// which copies the 0x45 bytes from x1 to ctx+0x1c8 and converts them in the
+// same call (0xcf4b7dc) into draw parameters, so the bind is synchronous.
+// While a remote player is being drawn (TLS counter > 0) the hook ORs two
+// state bits into x1 for the duration of the call and restores them:
+//
+//   bit 0 / 0x0001  DisableDepthTest   -> depth func 7/8 (always)
+//   bit 6 / 0x0040  DisableDepthWrite  -> the x-ray body does not pollute
+//                                         the depth buffer for later draws
+//
+// State flag layout (u16 at state+0) from the table initializer 0xd2c6a28:
+// 0 DisableDepthTest, 1 Blending, 2 DisableCulling, 3 DisableColorWrite,
+// 4 DisableAlphaWrite, 5 StencilWrite, 6 DisableDepthWrite, 7 InvertCulling,
+// 8 EnableStencilTest, 9 EnableAlphaToCoverage. State values are constants
+// per bit (0xd1f680c never reads the state object), so only the flag bits
+// are touched.
+//
+// Safety: x1 is a per-draw stack copy, so nothing shared is modified; the
+// original call is always invoked and the restore is an RAII guard. Our own
+// actor ("11LocalPlayer") and every non-"6Player" actor are skipped.
+
+constexpr std::string_view kMobRendererTypeName = "11MobRenderer";
+constexpr size_t kSlot6VtableSlot = 6;
+constexpr uintptr_t kSlot6Rva = 0x61e5ac0;
+constexpr uintptr_t kBindStateRva = 0xcf6d23c;
+constexpr uint16_t kXrayStateBits = 0x0001u | 0x0040u;
+constexpr uint64_t kXrayLogPeriodMs = 3000;
+
+// ActorRenderer::render prologue (sub sp / stp d11,d10 / stp d9,d8 /
+// stp x29,x30 / add x29 / stp x28,x25 / stp x24,x23 / stp x22,x21 / ...).
+constexpr uint8_t kSlot6Entry[] = {
+    0xff, 0x83, 0x07, 0xd1, 0xeb, 0x2b, 0x17, 0x6d, 0xe9, 0x23, 0x18, 0x6d,
+    0xfd, 0x7b, 0x19, 0xa9, 0xfd, 0x43, 0x06, 0x91, 0xfc, 0x67, 0x1a, 0xa9};
+// Material state setter prologue (sub sp / stp x29,x30 / add x29 / ...).
+constexpr uint8_t kBindStateEntry[] = {
+    0xff, 0x83, 0x01, 0xd1, 0xfd, 0x7b, 0x02, 0xa9, 0xfd, 0x83, 0x00, 0x91,
+    0xf7, 0x1b, 0x00, 0xf9, 0xf6, 0x57, 0x04, 0xa9, 0xf4, 0x4f, 0x05, 0xa9};
+
+using Slot6Fn = void (*)(void *self, void *arg1, void *arg2);
+using BindStateFn = void (*)(void *ctx, void *state);
+
+Slot6Fn g_slot6Orig = nullptr;
+BindStateFn g_bindStateOrig = nullptr;
+thread_local int g_xrayDepth = 0;
+std::atomic<uint64_t> g_xrayRenderCalls{0};
+std::atomic<uint64_t> g_xrayTargetCalls{0};
+std::atomic<uint64_t> g_xrayPatchedCalls{0};
+
+void slot6Detour(void *self, void *arg1, void *arg2) {
+    const bool enabled = g_enabled.load(std::memory_order_relaxed);
+    bool target = false;
+    if (enabled) {
+        g_xrayRenderCalls.fetch_add(1, std::memory_order_relaxed);
+        uintptr_t actor = 0;
+        if (arg2 != nullptr && readValue(reinterpret_cast<uintptr_t>(arg2), &actor) &&
+            actor != 0 && isRemotePlayer(actor)) {
+            target = true;
+        }
+    }
+    if (target) {
+        g_xrayTargetCalls.fetch_add(1, std::memory_order_relaxed);
+        ++g_xrayDepth;
+    }
+    if (g_slot6Orig != nullptr) {
+        g_slot6Orig(self, arg1, arg2);
+    }
+    if (target) {
+        --g_xrayDepth;
+    }
+    if (enabled) {
+        static thread_local uint64_t lastLogMs = 0;
+        const uint64_t now = nowMs();
+        if (now - lastLogMs >= kXrayLogPeriodMs) {
+            lastLogMs = now;
+            const uint64_t renderCalls = g_xrayRenderCalls.load(std::memory_order_relaxed);
+            if (renderCalls != 0) {
+                LOGI("xray: render=%llu targets=%llu patched=%llu",
+                     static_cast<unsigned long long>(renderCalls),
+                     static_cast<unsigned long long>(
+                         g_xrayTargetCalls.load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(
+                         g_xrayPatchedCalls.load(std::memory_order_relaxed)));
+            }
+        }
+    }
+}
+
+struct XrayFlagRestore {
+    void *state = nullptr;
+    uint16_t saved = 0;
+    ~XrayFlagRestore() {
+        if (state != nullptr) {
+            std::memcpy(state, &saved, sizeof(saved));
+        }
+    }
+};
+
+void bindStateDetour(void *ctx, void *state) {
+    XrayFlagRestore restore;
+    if (g_xrayDepth > 0 && state != nullptr) {
+        std::memcpy(&restore.saved, state, sizeof(restore.saved));
+        const uint16_t patched =
+            static_cast<uint16_t>(restore.saved | kXrayStateBits);
+        std::memcpy(state, &patched, sizeof(patched));
+        restore.state = state;
+        g_xrayPatchedCalls.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (g_bindStateOrig != nullptr) {
+        g_bindStateOrig(ctx, state);
+    }
 }
 
 /** Copies the libc++ std::string at renderer+0x10 (the formatted name). */
@@ -500,6 +632,27 @@ bool installHook() {
         return false;
     }
 
+    // ESP v2 (x-ray): slot 6 of MobRenderer is ActorRenderer::render; the
+    // material state setter lives at a fixed RVA from the same module base.
+    const uintptr_t slot6 = pl::memory::resolveVtableFunction(
+        kMobRendererTypeName, kSlot6VtableSlot, kModule);
+    if (slot6 == 0 || !isExecutable(reinterpret_cast<const void *>(slot6)) ||
+        !matchesEntry(slot6, kSlot6Entry, sizeof(kSlot6Entry))) {
+        LOGE("ActorRenderer::render (MobRenderer slot %zu) was not found or did not "
+             "match (0x%" PRIxPTR ")",
+             kSlot6VtableSlot, slot6);
+        return false;
+    }
+    const uintptr_t moduleBase = slot6 - kSlot6Rva;
+    const uintptr_t bindState = moduleBase + kBindStateRva;
+    if (!isExecutable(reinterpret_cast<const void *>(bindState)) ||
+        !matchesEntry(bindState, kBindStateEntry, sizeof(kBindStateEntry))) {
+        LOGE("Material state setter at RVA 0x%" PRIxPTR " did not match the 1.21.80 "
+             "profile (base 0x%" PRIxPTR ", target 0x%" PRIxPTR ")",
+             kBindStateRva, moduleBase, bindState);
+        return false;
+    }
+
     // Resolution failures above are retryable (the game library may simply not
     // be loaded yet). The first actual hook call is not: if it half-succeeds, a
     // second attempt could stack a detour on an already patched prologue.
@@ -519,6 +672,26 @@ bool installHook() {
         LOGE("Failed to install HudNameTagRenderer::render hook at 0x%" PRIxPTR, render);
         g_getItem = nullptr;
         return false;
+    }
+
+    const bool slot6Hooked =
+        pl::memory::hook(reinterpret_cast<void *>(slot6),
+                         reinterpret_cast<void *>(slot6Detour),
+                         reinterpret_cast<void **>(&g_slot6Orig),
+                         pl::memory::HookPriority::High) == 0 &&
+        g_slot6Orig != nullptr;
+    const bool bindStateHooked =
+        pl::memory::hook(reinterpret_cast<void *>(bindState),
+                         reinterpret_cast<void *>(bindStateDetour),
+                         reinterpret_cast<void **>(&g_bindStateOrig),
+                         pl::memory::HookPriority::High) == 0 &&
+        g_bindStateOrig != nullptr;
+    if (slot6Hooked && bindStateHooked) {
+        LOGI("ESP x-ray ready (slot6 0x%" PRIxPTR ", bindState 0x%" PRIxPTR ")", slot6,
+             bindState);
+    } else {
+        LOGE("ESP x-ray hooks failed (slot6=%d bindState=%d); the overlay ESP stays active",
+             slot6Hooked ? 1 : 0, bindStateHooked ? 1 : 0);
     }
 
     LOGI("ESP ready (render 0x%" PRIxPTR ", getItem 0x%" PRIxPTR ")", render, getItem);
