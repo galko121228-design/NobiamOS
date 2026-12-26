@@ -244,6 +244,25 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
+     * DeathPoint hooks LocalPlayer::tick (vtable slot 25, RVA 0x6540bf4) and
+     * LocalPlayer::handleActorEvent (slot 70, RVA 0x654a460) and reads the
+     * position getter (slot 12, RVA 0xaf67aa8) plus the head rotation reader
+     * (RVA 0xaf86004). All addresses and entry bytes were verified against
+     * 1.21.80 only, so the native module must stay off everywhere else and
+     * fail closed instead of guessing.
+     */
+    public static boolean hasDeathPointProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasDeathPointProfile() {
+        return hasDeathPointProfile(currentVersion);
+    }
+
+    /**
      * The nametag icon hooks {@code HudNameTagRenderer::render} (vtable slot 17) and resolves the
      * {@code LocalPlayer} primary vtable through its RTTI typeinfo to detect the local player.
      * The vtable slot, the render prologue and the RTTI layout were verified against 1.21.80

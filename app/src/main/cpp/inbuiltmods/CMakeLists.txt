@@ -21,6 +21,7 @@ add_library(inbuiltmods SHARED
     src/autoclicker/autoclicker.cpp
     src/norender/norender.cpp
     src/esp/esp.cpp
+    src/deathpoint/deathpoint.cpp
 )
 
 target_include_directories(inbuiltmods PRIVATE 

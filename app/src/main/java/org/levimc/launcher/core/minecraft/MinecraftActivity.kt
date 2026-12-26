@@ -23,6 +23,7 @@ import org.levimc.launcher.core.mods.ModManager
 import org.levimc.launcher.core.mods.inbuilt.FpsUnlock
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoTotemMod
+import org.levimc.launcher.core.mods.inbuilt.nativemod.DeathPointMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FpsMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.EspMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod
@@ -31,6 +32,7 @@ import org.levimc.launcher.core.mods.inbuilt.nativemod.NoRenderMod
 import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds
 import org.levimc.launcher.core.mods.inbuilt.overlay.InbuiltOverlayManager
+import org.levimc.launcher.core.mods.inbuilt.overlay.DeathPointOverlay
 import org.levimc.launcher.core.mods.inbuilt.overlay.EspOverlay
 import org.levimc.launcher.core.mods.inbuilt.overlay.NametagOverlay
 import org.levimc.launcher.core.mods.inbuilt.overlay.VirtualCursorMod
@@ -48,6 +50,7 @@ class MinecraftActivity : MainActivity() {
     private var overlayManager: InbuiltOverlayManager? = null
     private var nametagOverlay: NametagOverlay? = null
     private var espOverlay: EspOverlay? = null
+    private var deathPointOverlay: DeathPointOverlay? = null
     private var normalExitPrepared = false
     private var normalExitRestartScheduled = false
     private var gameRuntimeStarted = false
@@ -182,6 +185,8 @@ class MinecraftActivity : MainActivity() {
         NoRenderMod.setEnabled(false)
         EspMod.setEnabled(false)
         espOverlay?.hide()
+        DeathPointMod.setEnabled(false)
+        deathPointOverlay?.hide()
         AutoClickerMod.setArmed(false)
         overlayManager?.hideAllOverlays()
         overlayManager = null
@@ -219,6 +224,7 @@ class MinecraftActivity : MainActivity() {
         applyAutoClickerPreference()
         applyNoRenderPreference()
         applyEspPreference()
+        applyDeathPointPreference()
         ensureNametag()
         if (InbuiltModManager.getInstance(this).isModMenuEnabled) {
             if (overlayManager == null) startInbuiltModServices()
@@ -259,6 +265,20 @@ class MinecraftActivity : MainActivity() {
         val overlay = espOverlay
         if (enabled && MinecraftVersionCompatibility.hasEspProfile()) {
             ensureEspOverlay()
+        } else {
+            overlay?.hide()
+        }
+    }
+
+    fun applyDeathPointPreference() {
+        if (isFinishing || isDestroyed) return
+        val manager = InbuiltModManager.getInstance(this)
+        val enabled = manager.isModMenuEnabled &&
+            manager.resolveInbuiltModEnabled(ModIds.DEATH_POINT, false)
+        DeathPointMod.setEnabled(enabled)
+        val overlay = deathPointOverlay
+        if (enabled && MinecraftVersionCompatibility.hasDeathPointProfile()) {
+            ensureDeathPointOverlay()
         } else {
             overlay?.hide()
         }
@@ -329,6 +349,25 @@ class MinecraftActivity : MainActivity() {
         val overlay = espOverlay ?: EspOverlay(this, surface) {
             isKeyboardInputActive()
         }.also { espOverlay = it }
+        overlay.setGameSurface(surface)
+        overlay.setActive(true)
+        overlay.show()
+    }
+
+    /**
+     * DeathPoint overlay: a full-screen passive window that draws the last
+     * death marker (skull, direction arrow, distance in blocks). Created and
+     * shown only while the DeathPoint preference is on; the hooks install
+     * asynchronously and the overlay stays empty until the native side has a
+     * recorded death.
+     */
+    private fun ensureDeathPointOverlay() {
+        if (isFinishing || isDestroyed) return
+        if (!MinecraftVersionCompatibility.hasDeathPointProfile()) return
+        val surface = mSurfaceView ?: window.decorView
+        val overlay = deathPointOverlay ?: DeathPointOverlay(this, surface) {
+            isKeyboardInputActive()
+        }.also { deathPointOverlay = it }
         overlay.setGameSurface(surface)
         overlay.setActive(true)
         overlay.show()
@@ -466,6 +505,7 @@ class MinecraftActivity : MainActivity() {
         overlayManager?.setResumed(false)
         nametagOverlay?.setActive(false)
         espOverlay?.setActive(false)
+        deathPointOverlay?.setActive(false)
         val shouldRestartAfterNormalExit = shouldRestartAfterNormalExit()
         if (shouldRestartAfterNormalExit) {
             ModManager.disableAndUnloadLoadedMods()
@@ -498,6 +538,9 @@ class MinecraftActivity : MainActivity() {
         espOverlay?.hide()
         espOverlay = null
         EspMod.setEnabled(false)
+        deathPointOverlay?.hide()
+        deathPointOverlay = null
+        DeathPointMod.setEnabled(false)
         fpsUnlock.close(mSurfaceView?.holder)
 
         try {

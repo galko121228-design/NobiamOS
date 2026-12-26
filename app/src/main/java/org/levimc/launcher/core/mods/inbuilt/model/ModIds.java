@@ -18,6 +18,7 @@ public final class ModIds {
     public static final String AUTO_CLICKER = "auto_clicker";
     public static final String NO_RENDER = "no_render";
     public static final String ESP = "esp";
+    public static final String DEATH_POINT = "death_point";
     /** Config key (position / size / opacity) of the unified FPS + ping + CPS panel. */
     public static final String HUD_PANEL = "hud_panel";
     public static final String FPS_UNLOCK = "fps_unlock";
