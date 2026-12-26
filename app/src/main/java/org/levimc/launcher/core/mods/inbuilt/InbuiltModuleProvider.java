@@ -7,6 +7,7 @@ import org.levimc.launcher.R;
 import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager;
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod;
+import org.levimc.launcher.core.mods.inbuilt.nativemod.ViewModelMod;
 import org.levimc.launcher.core.mods.inbuilt.overlay.InbuiltOverlayManager;
 
 import java.util.ArrayList;
@@ -30,6 +31,14 @@ public final class InbuiltModuleProvider {
     private static final String CFG_AUTO_CLICKER_MAX_CPS = "auto_clicker_max_cps";
     private static final String CFG_MACROS_EDIT = "macros_edit";
     private static final String CFG_FRIENDS_EDIT = "friends_edit";
+    private static final String CFG_VIEW_MODEL_POS_X = "view_model_pos_x";
+    private static final String CFG_VIEW_MODEL_POS_Y = "view_model_pos_y";
+    private static final String CFG_VIEW_MODEL_POS_Z = "view_model_pos_z";
+    private static final String CFG_VIEW_MODEL_ROT_PITCH = "view_model_rot_pitch";
+    private static final String CFG_VIEW_MODEL_ROT_YAW = "view_model_rot_yaw";
+    private static final String CFG_VIEW_MODEL_ROT_ROLL = "view_model_rot_roll";
+    private static final String CFG_VIEW_MODEL_HAND_SCALE = "view_model_hand_scale";
+    private static final String CFG_VIEW_MODEL_ITEM_SCALE = "view_model_item_scale";
 
     private InbuiltModuleProvider() {
     }
@@ -97,6 +106,9 @@ public final class InbuiltModuleProvider {
         mods.add(create(activity, manager, overlayManager, ModIds.DEATH_POINT,
                 R.string.inbuilt_mod_death_point, R.string.inbuilt_mod_death_point_desc,
                 groupName));
+        mods.add(create(activity, manager, overlayManager, ModIds.VIEW_MODEL,
+                R.string.inbuilt_mod_view_model, R.string.inbuilt_mod_view_model_desc,
+                groupName));
         mods.add(create(activity, manager, overlayManager, ModIds.MACROS,
                 R.string.inbuilt_mod_macros, R.string.inbuilt_mod_macros_desc,
                 groupName));
@@ -145,7 +157,7 @@ public final class InbuiltModuleProvider {
         if (!ModIds.FPS_UNLOCK.equals(modId) && !ModIds.FULLBRIGHT.equals(modId)
                 && !ModIds.AUTO_TOTEM.equals(modId) && !ModIds.NO_RENDER.equals(modId)
                 && !ModIds.ESP.equals(modId) && !ModIds.FRIENDS.equals(modId)
-                && !ModIds.DEATH_POINT.equals(modId)) {
+                && !ModIds.DEATH_POINT.equals(modId) && !ModIds.VIEW_MODEL.equals(modId)) {
             configs.add(config(CFG_OVERLAY_SIZE,
                     context.getString(R.string.mod_config_overlay_button_size_dp),
                     UnifiedMod.ConfigType.SLIDER_INT,
@@ -229,6 +241,63 @@ public final class InbuiltModuleProvider {
                     String.valueOf(InbuiltModManager.AUTO_CLICKER_CPS_MIN),
                     String.valueOf(InbuiltModManager.AUTO_CLICKER_CPS_MAX),
                     String.valueOf(manager.getAutoClickerMaxCps())));
+        } else if (ModIds.VIEW_MODEL.equals(modId)) {
+            configs.add(config(CFG_VIEW_MODEL_POS_X,
+                    context.getString(R.string.mod_config_view_model_pos_x),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_POS_DEFAULT),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_POS_MIN),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_POS_MAX),
+                    String.valueOf(manager.getViewModelPosX())));
+            configs.add(config(CFG_VIEW_MODEL_POS_Y,
+                    context.getString(R.string.mod_config_view_model_pos_y),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_POS_DEFAULT),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_POS_MIN),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_POS_MAX),
+                    String.valueOf(manager.getViewModelPosY())));
+            configs.add(config(CFG_VIEW_MODEL_POS_Z,
+                    context.getString(R.string.mod_config_view_model_pos_z),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_POS_DEFAULT),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_POS_MIN),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_POS_MAX),
+                    String.valueOf(manager.getViewModelPosZ())));
+            configs.add(config(CFG_VIEW_MODEL_ROT_PITCH,
+                    context.getString(R.string.mod_config_view_model_rot_pitch),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_ROT_DEFAULT),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_ROT_MIN),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_ROT_MAX),
+                    String.valueOf(manager.getViewModelRotPitch())));
+            configs.add(config(CFG_VIEW_MODEL_ROT_YAW,
+                    context.getString(R.string.mod_config_view_model_rot_yaw),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_ROT_DEFAULT),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_ROT_MIN),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_ROT_MAX),
+                    String.valueOf(manager.getViewModelRotYaw())));
+            configs.add(config(CFG_VIEW_MODEL_ROT_ROLL,
+                    context.getString(R.string.mod_config_view_model_rot_roll),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_ROT_DEFAULT),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_ROT_MIN),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_ROT_MAX),
+                    String.valueOf(manager.getViewModelRotRoll())));
+            configs.add(config(CFG_VIEW_MODEL_HAND_SCALE,
+                    context.getString(R.string.mod_config_view_model_hand_scale),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_SCALE_DEFAULT),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_SCALE_MIN),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_SCALE_MAX),
+                    String.valueOf(manager.getViewModelHandScale())));
+            configs.add(config(CFG_VIEW_MODEL_ITEM_SCALE,
+                    context.getString(R.string.mod_config_view_model_item_scale),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_SCALE_DEFAULT),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_SCALE_MIN),
+                    String.valueOf(InbuiltModManager.VIEW_MODEL_SCALE_MAX),
+                    String.valueOf(manager.getViewModelItemScale())));
         }
         return configs;
     }
@@ -297,6 +366,38 @@ public final class InbuiltModuleProvider {
             case CFG_AUTO_CLICKER_MAX_CPS:
                 manager.setAutoClickerMaxCps(parseInt(value, manager.getAutoClickerMaxCps()));
                 AutoClickerMod.syncRange(manager);
+                break;
+            case CFG_VIEW_MODEL_POS_X:
+                manager.setViewModelPosX(parseInt(value, manager.getViewModelPosX()));
+                ViewModelMod.syncParams(manager);
+                break;
+            case CFG_VIEW_MODEL_POS_Y:
+                manager.setViewModelPosY(parseInt(value, manager.getViewModelPosY()));
+                ViewModelMod.syncParams(manager);
+                break;
+            case CFG_VIEW_MODEL_POS_Z:
+                manager.setViewModelPosZ(parseInt(value, manager.getViewModelPosZ()));
+                ViewModelMod.syncParams(manager);
+                break;
+            case CFG_VIEW_MODEL_ROT_PITCH:
+                manager.setViewModelRotPitch(parseInt(value, manager.getViewModelRotPitch()));
+                ViewModelMod.syncParams(manager);
+                break;
+            case CFG_VIEW_MODEL_ROT_YAW:
+                manager.setViewModelRotYaw(parseInt(value, manager.getViewModelRotYaw()));
+                ViewModelMod.syncParams(manager);
+                break;
+            case CFG_VIEW_MODEL_ROT_ROLL:
+                manager.setViewModelRotRoll(parseInt(value, manager.getViewModelRotRoll()));
+                ViewModelMod.syncParams(manager);
+                break;
+            case CFG_VIEW_MODEL_HAND_SCALE:
+                manager.setViewModelHandScale(parseInt(value, manager.getViewModelHandScale()));
+                ViewModelMod.syncParams(manager);
+                break;
+            case CFG_VIEW_MODEL_ITEM_SCALE:
+                manager.setViewModelItemScale(parseInt(value, manager.getViewModelItemScale()));
+                ViewModelMod.syncParams(manager);
                 break;
             case CFG_MACROS_EDIT: {
                 InbuiltOverlayManager overlayManager = InbuiltOverlayManager.getInstance();

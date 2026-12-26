@@ -30,6 +30,7 @@ import org.levimc.launcher.core.mods.inbuilt.nativemod.FriendsMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NametagMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NoRenderMod
+import org.levimc.launcher.core.mods.inbuilt.nativemod.ViewModelMod
 import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds
 import org.levimc.launcher.core.mods.inbuilt.overlay.InbuiltOverlayManager
@@ -192,6 +193,7 @@ class MinecraftActivity : MainActivity() {
         friendsOverlay?.hide()
         DeathPointMod.setEnabled(false)
         deathPointOverlay?.hide()
+        ViewModelMod.setEnabled(false)
         AutoClickerMod.setArmed(false)
         overlayManager?.hideAllOverlays()
         overlayManager = null
@@ -231,6 +233,7 @@ class MinecraftActivity : MainActivity() {
         applyEspPreference()
         applyFriendsPreference()
         applyDeathPointPreference()
+        applyViewModelPreference()
         ensureNametag()
         if (InbuiltModManager.getInstance(this).isModMenuEnabled) {
             if (overlayManager == null) startInbuiltModServices()
@@ -321,6 +324,17 @@ class MinecraftActivity : MainActivity() {
         } else {
             overlay?.hide()
         }
+    }
+
+    fun applyViewModelPreference() {
+        if (isFinishing || isDestroyed) return
+        val manager = InbuiltModManager.getInstance(this)
+        val enabled = manager.isModMenuEnabled &&
+            manager.resolveInbuiltModEnabled(ModIds.VIEW_MODEL, false)
+        // View Model: first-person hand / item transform (ViewModelMod -> viewmodel.cpp).
+        // Local render only; parameters are pushed as lock-free atomics.
+        ViewModelMod.syncParams(manager)
+        ViewModelMod.setEnabled(enabled)
     }
 
     fun applyAutoTotemPreference() {
@@ -537,6 +551,7 @@ class MinecraftActivity : MainActivity() {
         FullbrightMod.setEnabled(false)
         AutoTotemMod.setEnabled(false)
         NoRenderMod.setEnabled(false)
+        ViewModelMod.setEnabled(false)
         // Stop the Auto Clicker completely while the game is not in the
         // foreground: disarm (runtime, fail closed) - the gate also drops via
         // setResumed(false) below.
@@ -584,6 +599,7 @@ class MinecraftActivity : MainActivity() {
         deathPointOverlay?.hide()
         deathPointOverlay = null
         DeathPointMod.setEnabled(false)
+        ViewModelMod.setEnabled(false)
         fpsUnlock.close(mSurfaceView?.holder)
 
         try {

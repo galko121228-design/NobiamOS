@@ -22,6 +22,7 @@ import org.levimc.launcher.core.mods.inbuilt.nativemod.EspMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FriendsMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NoRenderMod;
+import org.levimc.launcher.core.mods.inbuilt.nativemod.ViewModelMod;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -128,6 +129,7 @@ public class InbuiltOverlayManager {
         modActiveStates.put(ModIds.ESP, false);
         modActiveStates.put(ModIds.FRIENDS, false);
         modActiveStates.put(ModIds.DEATH_POINT, false);
+        modActiveStates.put(ModIds.VIEW_MODEL, false);
         modActiveStates.put(ModIds.MACROS, false);
         modActiveStates.put(ModIds.SNAPLOOK, false);
         modActiveStates.put(ModIds.FREELOOK, false);
@@ -184,6 +186,7 @@ public class InbuiltOverlayManager {
         restorePersistedInbuiltModState(manager, ModIds.ESP);
         restorePersistedInbuiltModState(manager, ModIds.FRIENDS);
         restorePersistedInbuiltModState(manager, ModIds.DEATH_POINT);
+        restorePersistedInbuiltModState(manager, ModIds.VIEW_MODEL);
         restorePersistedInbuiltModState(manager, ModIds.MACROS);
         restorePersistedInbuiltModState(manager, ModIds.SNAPLOOK);
         restorePersistedInbuiltModState(manager, ModIds.FREELOOK);
@@ -258,6 +261,17 @@ public class InbuiltOverlayManager {
                 game.applyDeathPointPreference();
             } else {
                 DeathPointMod.setEnabled(enabled);
+            }
+            return;
+        }
+        if (ModIds.VIEW_MODEL.equals(modId)) {
+            // First-person hand / item transform (ViewModelMod -> viewmodel.cpp):
+            // local render only, no overlay window.
+            modActiveStates.put(modId, enabled);
+            if (activity instanceof MinecraftActivity game) {
+                game.applyViewModelPreference();
+            } else {
+                ViewModelMod.setEnabled(enabled);
             }
             return;
         }

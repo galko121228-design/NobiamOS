@@ -1034,4 +1034,16 @@ Migration must complete before Nobiam can continue.</string>
     <string name="friends_delete_title">Delete friend?</string>
     <string name="friends_delete_message">Remove "%1$s" from the friends list?</string>
     <string name="esp_friend_tag">FRIEND</string>
+
+    <!-- View Model -->
+    <string name="inbuilt_mod_view_model">View Model</string>
+    <string name="inbuilt_mod_view_model_desc">Moves, tilts and scales the first-person hand and held item on your screen only: offset, rotation and separate hand/item scale. Nothing is sent to the server. Verified for Minecraft 1.21.80 only; stays disabled on other builds.</string>
+    <string name="mod_config_view_model_pos_x" formatted="false">Offset X (%)</string>
+    <string name="mod_config_view_model_pos_y" formatted="false">Offset Y (%)</string>
+    <string name="mod_config_view_model_pos_z" formatted="false">Offset Z (%)</string>
+    <string name="mod_config_view_model_rot_pitch" formatted="false">Pitch (°)</string>
+    <string name="mod_config_view_model_rot_yaw" formatted="false">Yaw (°)</string>
+    <string name="mod_config_view_model_rot_roll" formatted="false">Roll (°)</string>
+    <string name="mod_config_view_model_hand_scale" formatted="false">Hand Scale (%)</string>
+    <string name="mod_config_view_model_item_scale" formatted="false">Item Scale (%)</string>
 </resources>

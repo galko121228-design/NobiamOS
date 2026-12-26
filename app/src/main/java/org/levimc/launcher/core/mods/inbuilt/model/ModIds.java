@@ -20,6 +20,7 @@ public final class ModIds {
     public static final String ESP = "esp";
     public static final String FRIENDS = "friends";
     public static final String DEATH_POINT = "death_point";
+    public static final String VIEW_MODEL = "view_model";
     public static final String MACROS = "macros";
     /** Config key (position / size / opacity) of the unified FPS + ping + CPS panel. */
     public static final String HUD_PANEL = "hud_panel";

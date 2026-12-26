@@ -25,6 +25,7 @@ public class ModIconHelper {
             case ModIds.VIRTUAL_CURSOR -> R.drawable.ic_mod_virtual_cursor;
             case ModIds.MACROS -> R.drawable.ic_mod_macros;
             case ModIds.FRIENDS -> R.drawable.ic_mod_friends;
+            case ModIds.VIEW_MODEL -> R.drawable.ic_mod_viewmodel;
             default -> R.drawable.ic_settings;
         };
     }

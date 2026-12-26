@@ -23,6 +23,7 @@ add_library(inbuiltmods SHARED
     src/esp/esp.cpp
     src/friends/friends.cpp
     src/deathpoint/deathpoint.cpp
+    src/viewmodel/viewmodel.cpp
 )
 
 target_include_directories(inbuiltmods PRIVATE 

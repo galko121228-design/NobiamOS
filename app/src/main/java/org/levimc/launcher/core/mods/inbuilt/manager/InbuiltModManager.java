@@ -45,6 +45,14 @@ public class InbuiltModManager {
     private static final String KEY_FREELOOK_SENSITIVITY = "freelook_sensitivity";
     private static final String KEY_AUTO_CLICKER_MIN_CPS = "auto_clicker_min_cps";
     private static final String KEY_AUTO_CLICKER_MAX_CPS = "auto_clicker_max_cps";
+    private static final String KEY_VIEW_MODEL_POS_X = "view_model_pos_x";
+    private static final String KEY_VIEW_MODEL_POS_Y = "view_model_pos_y";
+    private static final String KEY_VIEW_MODEL_POS_Z = "view_model_pos_z";
+    private static final String KEY_VIEW_MODEL_ROT_PITCH = "view_model_rot_pitch";
+    private static final String KEY_VIEW_MODEL_ROT_YAW = "view_model_rot_yaw";
+    private static final String KEY_VIEW_MODEL_ROT_ROLL = "view_model_rot_roll";
+    private static final String KEY_VIEW_MODEL_HAND_SCALE = "view_model_hand_scale";
+    private static final String KEY_VIEW_MODEL_ITEM_SCALE = "view_model_item_scale";
     private static final String KEY_OVERLAY_POSITION_X_PREFIX = "overlay_pos_x_";
     private static final String KEY_OVERLAY_POSITION_Y_PREFIX = "overlay_pos_y_";
     private static final String KEY_OVERLAY_LOCK_PREFIX = "overlay_lock_";
@@ -61,6 +69,17 @@ public class InbuiltModManager {
     public static final int AUTO_CLICKER_CPS_MAX = 20;
     public static final int DEFAULT_AUTO_CLICKER_MIN_CPS = 5;
     public static final int DEFAULT_AUTO_CLICKER_MAX_CPS = 10;
+    /** View Model: position sliders are percent of one block (-100..100), rotation is degrees (-90..90). */
+    public static final int VIEW_MODEL_POS_MIN = -100;
+    public static final int VIEW_MODEL_POS_MAX = 100;
+    public static final int VIEW_MODEL_POS_DEFAULT = 0;
+    public static final int VIEW_MODEL_ROT_MIN = -90;
+    public static final int VIEW_MODEL_ROT_MAX = 90;
+    public static final int VIEW_MODEL_ROT_DEFAULT = 0;
+    /** View Model: hand/item scale is percent (25..200, 100 = vanilla size). */
+    public static final int VIEW_MODEL_SCALE_MIN = 25;
+    public static final int VIEW_MODEL_SCALE_MAX = 200;
+    public static final int VIEW_MODEL_SCALE_DEFAULT = 100;
 
     private static volatile InbuiltModManager instance;
     private final SharedPreferences prefs;
@@ -470,6 +489,90 @@ public class InbuiltModManager {
 
     private static int clampAutoClickerCps(int cps) {
         return Math.max(AUTO_CLICKER_CPS_MIN, Math.min(AUTO_CLICKER_CPS_MAX, cps));
+    }
+
+    public int getViewModelPosX() {
+        return clampRange(prefs.getInt(KEY_VIEW_MODEL_POS_X, VIEW_MODEL_POS_DEFAULT),
+                VIEW_MODEL_POS_MIN, VIEW_MODEL_POS_MAX);
+    }
+
+    public void setViewModelPosX(int value) {
+        prefs.edit().putInt(KEY_VIEW_MODEL_POS_X,
+                clampRange(value, VIEW_MODEL_POS_MIN, VIEW_MODEL_POS_MAX)).apply();
+    }
+
+    public int getViewModelPosY() {
+        return clampRange(prefs.getInt(KEY_VIEW_MODEL_POS_Y, VIEW_MODEL_POS_DEFAULT),
+                VIEW_MODEL_POS_MIN, VIEW_MODEL_POS_MAX);
+    }
+
+    public void setViewModelPosY(int value) {
+        prefs.edit().putInt(KEY_VIEW_MODEL_POS_Y,
+                clampRange(value, VIEW_MODEL_POS_MIN, VIEW_MODEL_POS_MAX)).apply();
+    }
+
+    public int getViewModelPosZ() {
+        return clampRange(prefs.getInt(KEY_VIEW_MODEL_POS_Z, VIEW_MODEL_POS_DEFAULT),
+                VIEW_MODEL_POS_MIN, VIEW_MODEL_POS_MAX);
+    }
+
+    public void setViewModelPosZ(int value) {
+        prefs.edit().putInt(KEY_VIEW_MODEL_POS_Z,
+                clampRange(value, VIEW_MODEL_POS_MIN, VIEW_MODEL_POS_MAX)).apply();
+    }
+
+    public int getViewModelRotPitch() {
+        return clampRange(prefs.getInt(KEY_VIEW_MODEL_ROT_PITCH, VIEW_MODEL_ROT_DEFAULT),
+                VIEW_MODEL_ROT_MIN, VIEW_MODEL_ROT_MAX);
+    }
+
+    public void setViewModelRotPitch(int value) {
+        prefs.edit().putInt(KEY_VIEW_MODEL_ROT_PITCH,
+                clampRange(value, VIEW_MODEL_ROT_MIN, VIEW_MODEL_ROT_MAX)).apply();
+    }
+
+    public int getViewModelRotYaw() {
+        return clampRange(prefs.getInt(KEY_VIEW_MODEL_ROT_YAW, VIEW_MODEL_ROT_DEFAULT),
+                VIEW_MODEL_ROT_MIN, VIEW_MODEL_ROT_MAX);
+    }
+
+    public void setViewModelRotYaw(int value) {
+        prefs.edit().putInt(KEY_VIEW_MODEL_ROT_YAW,
+                clampRange(value, VIEW_MODEL_ROT_MIN, VIEW_MODEL_ROT_MAX)).apply();
+    }
+
+    public int getViewModelRotRoll() {
+        return clampRange(prefs.getInt(KEY_VIEW_MODEL_ROT_ROLL, VIEW_MODEL_ROT_DEFAULT),
+                VIEW_MODEL_ROT_MIN, VIEW_MODEL_ROT_MAX);
+    }
+
+    public void setViewModelRotRoll(int value) {
+        prefs.edit().putInt(KEY_VIEW_MODEL_ROT_ROLL,
+                clampRange(value, VIEW_MODEL_ROT_MIN, VIEW_MODEL_ROT_MAX)).apply();
+    }
+
+    public int getViewModelHandScale() {
+        return clampRange(prefs.getInt(KEY_VIEW_MODEL_HAND_SCALE, VIEW_MODEL_SCALE_DEFAULT),
+                VIEW_MODEL_SCALE_MIN, VIEW_MODEL_SCALE_MAX);
+    }
+
+    public void setViewModelHandScale(int value) {
+        prefs.edit().putInt(KEY_VIEW_MODEL_HAND_SCALE,
+                clampRange(value, VIEW_MODEL_SCALE_MIN, VIEW_MODEL_SCALE_MAX)).apply();
+    }
+
+    public int getViewModelItemScale() {
+        return clampRange(prefs.getInt(KEY_VIEW_MODEL_ITEM_SCALE, VIEW_MODEL_SCALE_DEFAULT),
+                VIEW_MODEL_SCALE_MIN, VIEW_MODEL_SCALE_MAX);
+    }
+
+    public void setViewModelItemScale(int value) {
+        prefs.edit().putInt(KEY_VIEW_MODEL_ITEM_SCALE,
+                clampRange(value, VIEW_MODEL_SCALE_MIN, VIEW_MODEL_SCALE_MAX)).apply();
+    }
+
+    private static int clampRange(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     public int getOverlayPositionX(String modId, int defaultX) {

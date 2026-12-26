@@ -1021,4 +1021,16 @@
     <string name="friends_delete_title">Удалить друга?</string>
     <string name="friends_delete_message">Убрать «%1$s» из списка друзей?</string>
     <string name="esp_friend_tag">ДРУГ</string>
+
+    <!-- View Model -->
+    <string name="inbuilt_mod_view_model">View Model</string>
+    <string name="inbuilt_mod_view_model_desc">Сдвигает, наклоняет и масштабирует руку и предмет от первого лица только на твоём экране: смещение, поворот и отдельный масштаб руки и предмета. На сервер ничего не отправляется. Проверено только для Minecraft 1.21.80; на других сборках модуль остаётся выключенным.</string>
+    <string name="mod_config_view_model_pos_x" formatted="false">Смещение X (%)</string>
+    <string name="mod_config_view_model_pos_y" formatted="false">Смещение Y (%)</string>
+    <string name="mod_config_view_model_pos_z" formatted="false">Смещение Z (%)</string>
+    <string name="mod_config_view_model_rot_pitch" formatted="false">Наклон (pitch, °)</string>
+    <string name="mod_config_view_model_rot_yaw" formatted="false">Поворот (yaw, °)</string>
+    <string name="mod_config_view_model_rot_roll" formatted="false">Крен (roll, °)</string>
+    <string name="mod_config_view_model_hand_scale" formatted="false">Масштаб руки (%)</string>
+    <string name="mod_config_view_model_item_scale" formatted="false">Масштаб предмета (%)</string>
 </resources>

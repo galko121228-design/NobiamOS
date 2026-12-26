@@ -263,6 +263,26 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
+     * View Model hooks ItemInHandRenderer::renderFirstPerson (RVA 0x743ae88),
+     * the first-person hand renderer (RVA 0x7438bb4) and the first-person item
+     * renderer (RVA 0x743bc74). All three 64-byte entry prefixes, the matrix
+     * stack offsets (resolved through 0x63de4dc / 0xd1f5c54) and the image base
+     * anchor (LocalPlayer::handleActorEvent, RVA 0x654a460) were verified
+     * against 1.21.80 only, so the native module must stay off everywhere else
+     * and fail closed instead of guessing.
+     */
+    public static boolean hasViewModelProfile(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    public static boolean hasViewModelProfile() {
+        return hasViewModelProfile(currentVersion);
+    }
+
+    /**
      * The nametag icon hooks {@code HudNameTagRenderer::render} (vtable slot 17) and resolves the
      * {@code LocalPlayer} primary vtable through its RTTI typeinfo to detect the local player.
      * The vtable slot, the render prologue and the RTTI layout were verified against 1.21.80
