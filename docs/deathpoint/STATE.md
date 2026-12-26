@@ -44,6 +44,10 @@ death#N at (...)`, and one line per captured death.
   (`applyDeathPointPreference`, `ensureDeathPointOverlay`, pause/destroy),
   `values/strings.xml`.
 
+## Build
+
+CI run `51949470541` for `54ea5ec`: success.
+
 ## Not yet verified in game
 
 - That the server delivers ActorEvent id 3 to `LocalPlayer::handleActorEvent`
