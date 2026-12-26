@@ -74,6 +74,10 @@ Default buttons on first run: `Home` -> `/home`, `Spawn` -> `/spawn`,
 `ModIconHelper` -> `ic_mod_macros`, `values/strings.xml`,
 `values-ru/strings.xml`.
 
+## Build
+
+CI run `51959995617` for `e0e9af8` (Android CI): success.
+
 ## Not yet verified in game
 
 - Whether synthetic `KEYCODE_T` dispatched through `MinecraftActivity`
