@@ -135,7 +135,7 @@ bool isExecutable(const void *pointer) {
                     continue;
                 }
                 const uintptr_t start = info->dlpi_addr + phdr.p_vaddr;
-                if (q->address >= start && q->address < start + q->p_memsz) {
+                if (q->address >= start && q->address < start + phdr.p_memsz) {
                     q->found = true;
                     return 1;
                 }
