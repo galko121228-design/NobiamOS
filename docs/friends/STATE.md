@@ -57,8 +57,8 @@ restore, `handleModToggle`, `showFriendsEditor`, `onFriendsChanged`),
 
 ## Build
 
-CI run `51974719260` for `e77924c` (first version, ESP-only): success.
-Standalone version: build status to be filled after CI.
+CI run `51976944873` for `608fb11` (standalone Friends module, Android CI):
+success. First version (`e77924c`, run `51974719260`, ESP-only): success.
 
 ## Not yet verified in game
 
