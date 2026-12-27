@@ -21,6 +21,7 @@ import org.levimc.launcher.core.mods.inbuilt.nativemod.DeathPointMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.EspMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FriendsMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FullbrightMod;
+import org.levimc.launcher.core.mods.inbuilt.nativemod.ChunkBordersMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.NoRenderMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.ViewModelMod;
 
@@ -130,6 +131,7 @@ public class InbuiltOverlayManager {
         modActiveStates.put(ModIds.FRIENDS, false);
         modActiveStates.put(ModIds.DEATH_POINT, false);
         modActiveStates.put(ModIds.VIEW_MODEL, false);
+        modActiveStates.put(ModIds.CHUNK_BORDERS, false);
         modActiveStates.put(ModIds.MACROS, false);
         modActiveStates.put(ModIds.SNAPLOOK, false);
         modActiveStates.put(ModIds.FREELOOK, false);
@@ -187,6 +189,7 @@ public class InbuiltOverlayManager {
         restorePersistedInbuiltModState(manager, ModIds.FRIENDS);
         restorePersistedInbuiltModState(manager, ModIds.DEATH_POINT);
         restorePersistedInbuiltModState(manager, ModIds.VIEW_MODEL);
+        restorePersistedInbuiltModState(manager, ModIds.CHUNK_BORDERS);
         restorePersistedInbuiltModState(manager, ModIds.MACROS);
         restorePersistedInbuiltModState(manager, ModIds.SNAPLOOK);
         restorePersistedInbuiltModState(manager, ModIds.FREELOOK);
@@ -272,6 +275,17 @@ public class InbuiltOverlayManager {
                 game.applyViewModelPreference();
             } else {
                 ViewModelMod.setEnabled(enabled);
+            }
+            return;
+        }
+        if (ModIds.CHUNK_BORDERS.equals(modId)) {
+            // World-space chunk border lines (ChunkBordersMod -> chunkborders.cpp):
+            // local render only, no overlay window.
+            modActiveStates.put(modId, enabled);
+            if (activity instanceof MinecraftActivity game) {
+                game.applyChunkBordersPreference();
+            } else {
+                ChunkBordersMod.setEnabled(enabled);
             }
             return;
         }

@@ -53,6 +53,13 @@ public class InbuiltModManager {
     private static final String KEY_VIEW_MODEL_ROT_ROLL = "view_model_rot_roll";
     private static final String KEY_VIEW_MODEL_HAND_SCALE = "view_model_hand_scale";
     private static final String KEY_VIEW_MODEL_ITEM_SCALE = "view_model_item_scale";
+    private static final String KEY_CHUNK_BORDERS_RADIUS = "chunk_borders_radius";
+    private static final String KEY_CHUNK_BORDERS_VERT_SPACING = "chunk_borders_vert_spacing";
+    private static final String KEY_CHUNK_BORDERS_HORIZ_SPACING = "chunk_borders_horiz_spacing";
+    private static final String KEY_CHUNK_BORDERS_THICKNESS = "chunk_borders_thickness";
+    private static final String KEY_CHUNK_BORDERS_COLOR_MAIN = "chunk_borders_color_main";
+    private static final String KEY_CHUNK_BORDERS_COLOR_GRID = "chunk_borders_color_grid";
+    private static final String KEY_CHUNK_BORDERS_COLOR_ADJ = "chunk_borders_color_adj";
     private static final String KEY_OVERLAY_POSITION_X_PREFIX = "overlay_pos_x_";
     private static final String KEY_OVERLAY_POSITION_Y_PREFIX = "overlay_pos_y_";
     private static final String KEY_OVERLAY_LOCK_PREFIX = "overlay_lock_";
@@ -80,6 +87,26 @@ public class InbuiltModManager {
     public static final int VIEW_MODEL_SCALE_MIN = 25;
     public static final int VIEW_MODEL_SCALE_MAX = 200;
     public static final int VIEW_MODEL_SCALE_DEFAULT = 100;
+    /** Chunk Borders: radius in chunks around the player's chunk (0..3). */
+    public static final int CHUNK_BORDERS_RADIUS_MIN = 0;
+    public static final int CHUNK_BORDERS_RADIUS_MAX = 3;
+    public static final int CHUNK_BORDERS_RADIUS_DEFAULT = 1;
+    /** Chunk Borders: spacing of horizontal grid layers in blocks (0 = off). */
+    public static final int CHUNK_BORDERS_VERT_SPACING_MIN = 0;
+    public static final int CHUNK_BORDERS_VERT_SPACING_MAX = 16;
+    public static final int CHUNK_BORDERS_VERT_SPACING_DEFAULT = 2;
+    /** Chunk Borders: spacing of inner vertical grid lines in blocks (1..16). */
+    public static final int CHUNK_BORDERS_HORIZ_SPACING_MIN = 1;
+    public static final int CHUNK_BORDERS_HORIZ_SPACING_MAX = 16;
+    public static final int CHUNK_BORDERS_HORIZ_SPACING_DEFAULT = 2;
+    /** Chunk Borders: line thickness as the number of parallel copies (1..4). */
+    public static final int CHUNK_BORDERS_THICKNESS_MIN = 1;
+    public static final int CHUNK_BORDERS_THICKNESS_MAX = 4;
+    public static final int CHUNK_BORDERS_THICKNESS_DEFAULT = 1;
+    /** Chunk Borders: ARGB colors (player chunk border, inner grid, neighbours). */
+    public static final int CHUNK_BORDERS_COLOR_MAIN_DEFAULT = 0xFF0000FF;
+    public static final int CHUNK_BORDERS_COLOR_GRID_DEFAULT = 0xFF00FFFF;
+    public static final int CHUNK_BORDERS_COLOR_ADJ_DEFAULT = 0xFFFF0000;
 
     private static volatile InbuiltModManager instance;
     private final SharedPreferences prefs;
@@ -569,6 +596,101 @@ public class InbuiltModManager {
     public void setViewModelItemScale(int value) {
         prefs.edit().putInt(KEY_VIEW_MODEL_ITEM_SCALE,
                 clampRange(value, VIEW_MODEL_SCALE_MIN, VIEW_MODEL_SCALE_MAX)).apply();
+    }
+
+    public int getChunkBordersRadius() {
+        return clampRange(prefs.getInt(KEY_CHUNK_BORDERS_RADIUS,
+                        CHUNK_BORDERS_RADIUS_DEFAULT),
+                CHUNK_BORDERS_RADIUS_MIN, CHUNK_BORDERS_RADIUS_MAX);
+    }
+
+    public void setChunkBordersRadius(int value) {
+        prefs.edit().putInt(KEY_CHUNK_BORDERS_RADIUS,
+                clampRange(value, CHUNK_BORDERS_RADIUS_MIN, CHUNK_BORDERS_RADIUS_MAX)).apply();
+    }
+
+    public int getChunkBordersVertSpacing() {
+        return clampRange(prefs.getInt(KEY_CHUNK_BORDERS_VERT_SPACING,
+                        CHUNK_BORDERS_VERT_SPACING_DEFAULT),
+                CHUNK_BORDERS_VERT_SPACING_MIN, CHUNK_BORDERS_VERT_SPACING_MAX);
+    }
+
+    public void setChunkBordersVertSpacing(int value) {
+        prefs.edit().putInt(KEY_CHUNK_BORDERS_VERT_SPACING,
+                clampRange(value, CHUNK_BORDERS_VERT_SPACING_MIN,
+                        CHUNK_BORDERS_VERT_SPACING_MAX)).apply();
+    }
+
+    public int getChunkBordersHorizSpacing() {
+        return clampRange(prefs.getInt(KEY_CHUNK_BORDERS_HORIZ_SPACING,
+                        CHUNK_BORDERS_HORIZ_SPACING_DEFAULT),
+                CHUNK_BORDERS_HORIZ_SPACING_MIN, CHUNK_BORDERS_HORIZ_SPACING_MAX);
+    }
+
+    public void setChunkBordersHorizSpacing(int value) {
+        prefs.edit().putInt(KEY_CHUNK_BORDERS_HORIZ_SPACING,
+                clampRange(value, CHUNK_BORDERS_HORIZ_SPACING_MIN,
+                        CHUNK_BORDERS_HORIZ_SPACING_MAX)).apply();
+    }
+
+    public int getChunkBordersThickness() {
+        return clampRange(prefs.getInt(KEY_CHUNK_BORDERS_THICKNESS,
+                        CHUNK_BORDERS_THICKNESS_DEFAULT),
+                CHUNK_BORDERS_THICKNESS_MIN, CHUNK_BORDERS_THICKNESS_MAX);
+    }
+
+    public void setChunkBordersThickness(int value) {
+        prefs.edit().putInt(KEY_CHUNK_BORDERS_THICKNESS,
+                clampRange(value, CHUNK_BORDERS_THICKNESS_MIN,
+                        CHUNK_BORDERS_THICKNESS_MAX)).apply();
+    }
+
+    public int getChunkBordersColorMain() {
+        return parseArgbColor(prefs.getString(KEY_CHUNK_BORDERS_COLOR_MAIN, null),
+                CHUNK_BORDERS_COLOR_MAIN_DEFAULT);
+    }
+
+    public void setChunkBordersColorMain(String value) {
+        prefs.edit().putString(KEY_CHUNK_BORDERS_COLOR_MAIN,
+                formatArgbColor(parseArgbColor(value, CHUNK_BORDERS_COLOR_MAIN_DEFAULT))).apply();
+    }
+
+    public int getChunkBordersColorGrid() {
+        return parseArgbColor(prefs.getString(KEY_CHUNK_BORDERS_COLOR_GRID, null),
+                CHUNK_BORDERS_COLOR_GRID_DEFAULT);
+    }
+
+    public void setChunkBordersColorGrid(String value) {
+        prefs.edit().putString(KEY_CHUNK_BORDERS_COLOR_GRID,
+                formatArgbColor(parseArgbColor(value, CHUNK_BORDERS_COLOR_GRID_DEFAULT))).apply();
+    }
+
+    public int getChunkBordersColorAdj() {
+        return parseArgbColor(prefs.getString(KEY_CHUNK_BORDERS_COLOR_ADJ, null),
+                CHUNK_BORDERS_COLOR_ADJ_DEFAULT);
+    }
+
+    public void setChunkBordersColorAdj(String value) {
+        prefs.edit().putString(KEY_CHUNK_BORDERS_COLOR_ADJ,
+                formatArgbColor(parseArgbColor(value, CHUNK_BORDERS_COLOR_ADJ_DEFAULT))).apply();
+    }
+
+    /** Accepts "#RRGGBB", "#AARRGGBB" (leading '#' optional); falls back on bad input. */
+    static int parseArgbColor(String value, int fallback) {
+        if (value == null) return fallback;
+        String text = value.trim();
+        if (text.startsWith("#")) text = text.substring(1);
+        if (text.length() == 6) text = "FF" + text;
+        if (text.length() != 8) return fallback;
+        try {
+            return (int) Long.parseLong(text, 16);
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    public static String formatArgbColor(int color) {
+        return String.format("#%08X", color);
     }
 
     private static int clampRange(int value, int min, int max) {

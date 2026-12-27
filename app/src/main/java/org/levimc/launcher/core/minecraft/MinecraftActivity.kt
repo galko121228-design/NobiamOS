@@ -23,6 +23,7 @@ import org.levimc.launcher.core.mods.ModManager
 import org.levimc.launcher.core.mods.inbuilt.FpsUnlock
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoTotemMod
+import org.levimc.launcher.core.mods.inbuilt.nativemod.ChunkBordersMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.DeathPointMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.FpsMod
 import org.levimc.launcher.core.mods.inbuilt.nativemod.EspMod
@@ -194,6 +195,7 @@ class MinecraftActivity : MainActivity() {
         DeathPointMod.setEnabled(false)
         deathPointOverlay?.hide()
         ViewModelMod.setEnabled(false)
+        ChunkBordersMod.setEnabled(false)
         AutoClickerMod.setArmed(false)
         overlayManager?.hideAllOverlays()
         overlayManager = null
@@ -234,6 +236,7 @@ class MinecraftActivity : MainActivity() {
         applyFriendsPreference()
         applyDeathPointPreference()
         applyViewModelPreference()
+        applyChunkBordersPreference()
         ensureNametag()
         if (InbuiltModManager.getInstance(this).isModMenuEnabled) {
             if (overlayManager == null) startInbuiltModServices()
@@ -335,6 +338,17 @@ class MinecraftActivity : MainActivity() {
         // Local render only; parameters are pushed as lock-free atomics.
         ViewModelMod.syncParams(manager)
         ViewModelMod.setEnabled(enabled)
+    }
+
+    fun applyChunkBordersPreference() {
+        if (isFinishing || isDestroyed) return
+        val manager = InbuiltModManager.getInstance(this)
+        val enabled = manager.isModMenuEnabled &&
+            manager.resolveInbuiltModEnabled(ModIds.CHUNK_BORDERS, false)
+        // Chunk Borders: world-space chunk boundary lines (ChunkBordersMod -> chunkborders.cpp).
+        // Local render only; parameters are pushed as lock-free atomics.
+        ChunkBordersMod.syncParams(manager)
+        ChunkBordersMod.setEnabled(enabled)
     }
 
     fun applyAutoTotemPreference() {
@@ -552,6 +566,7 @@ class MinecraftActivity : MainActivity() {
         AutoTotemMod.setEnabled(false)
         NoRenderMod.setEnabled(false)
         ViewModelMod.setEnabled(false)
+        ChunkBordersMod.setEnabled(false)
         // Stop the Auto Clicker completely while the game is not in the
         // foreground: disarm (runtime, fail closed) - the gate also drops via
         // setResumed(false) below.
@@ -600,6 +615,7 @@ class MinecraftActivity : MainActivity() {
         deathPointOverlay = null
         DeathPointMod.setEnabled(false)
         ViewModelMod.setEnabled(false)
+        ChunkBordersMod.setEnabled(false)
         fpsUnlock.close(mSurfaceView?.holder)
 
         try {

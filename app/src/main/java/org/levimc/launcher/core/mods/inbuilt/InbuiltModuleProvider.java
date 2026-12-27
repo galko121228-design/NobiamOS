@@ -7,6 +7,7 @@ import org.levimc.launcher.R;
 import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager;
 import org.levimc.launcher.core.mods.inbuilt.model.ModIds;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.AutoClickerMod;
+import org.levimc.launcher.core.mods.inbuilt.nativemod.ChunkBordersMod;
 import org.levimc.launcher.core.mods.inbuilt.nativemod.ViewModelMod;
 import org.levimc.launcher.core.mods.inbuilt.overlay.InbuiltOverlayManager;
 
@@ -39,6 +40,13 @@ public final class InbuiltModuleProvider {
     private static final String CFG_VIEW_MODEL_ROT_ROLL = "view_model_rot_roll";
     private static final String CFG_VIEW_MODEL_HAND_SCALE = "view_model_hand_scale";
     private static final String CFG_VIEW_MODEL_ITEM_SCALE = "view_model_item_scale";
+    private static final String CFG_CHUNK_BORDERS_RADIUS = "chunk_borders_radius";
+    private static final String CFG_CHUNK_BORDERS_VERT_SPACING = "chunk_borders_vert_spacing";
+    private static final String CFG_CHUNK_BORDERS_HORIZ_SPACING = "chunk_borders_horiz_spacing";
+    private static final String CFG_CHUNK_BORDERS_THICKNESS = "chunk_borders_thickness";
+    private static final String CFG_CHUNK_BORDERS_COLOR_MAIN = "chunk_borders_color_main";
+    private static final String CFG_CHUNK_BORDERS_COLOR_GRID = "chunk_borders_color_grid";
+    private static final String CFG_CHUNK_BORDERS_COLOR_ADJ = "chunk_borders_color_adj";
 
     private InbuiltModuleProvider() {
     }
@@ -109,6 +117,9 @@ public final class InbuiltModuleProvider {
         mods.add(create(activity, manager, overlayManager, ModIds.VIEW_MODEL,
                 R.string.inbuilt_mod_view_model, R.string.inbuilt_mod_view_model_desc,
                 groupName));
+        mods.add(create(activity, manager, overlayManager, ModIds.CHUNK_BORDERS,
+                R.string.inbuilt_mod_chunk_borders, R.string.inbuilt_mod_chunk_borders_desc,
+                groupName));
         mods.add(create(activity, manager, overlayManager, ModIds.MACROS,
                 R.string.inbuilt_mod_macros, R.string.inbuilt_mod_macros_desc,
                 groupName));
@@ -157,7 +168,8 @@ public final class InbuiltModuleProvider {
         if (!ModIds.FPS_UNLOCK.equals(modId) && !ModIds.FULLBRIGHT.equals(modId)
                 && !ModIds.AUTO_TOTEM.equals(modId) && !ModIds.NO_RENDER.equals(modId)
                 && !ModIds.ESP.equals(modId) && !ModIds.FRIENDS.equals(modId)
-                && !ModIds.DEATH_POINT.equals(modId) && !ModIds.VIEW_MODEL.equals(modId)) {
+                && !ModIds.DEATH_POINT.equals(modId) && !ModIds.VIEW_MODEL.equals(modId)
+                && !ModIds.CHUNK_BORDERS.equals(modId)) {
             configs.add(config(CFG_OVERLAY_SIZE,
                     context.getString(R.string.mod_config_overlay_button_size_dp),
                     UnifiedMod.ConfigType.SLIDER_INT,
@@ -298,6 +310,53 @@ public final class InbuiltModuleProvider {
                     String.valueOf(InbuiltModManager.VIEW_MODEL_SCALE_MIN),
                     String.valueOf(InbuiltModManager.VIEW_MODEL_SCALE_MAX),
                     String.valueOf(manager.getViewModelItemScale())));
+        } else if (ModIds.CHUNK_BORDERS.equals(modId)) {
+            configs.add(config(CFG_CHUNK_BORDERS_RADIUS,
+                    context.getString(R.string.mod_config_chunk_borders_radius),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_RADIUS_DEFAULT),
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_RADIUS_MIN),
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_RADIUS_MAX),
+                    String.valueOf(manager.getChunkBordersRadius())));
+            configs.add(config(CFG_CHUNK_BORDERS_VERT_SPACING,
+                    context.getString(R.string.mod_config_chunk_borders_vert_spacing),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_VERT_SPACING_DEFAULT),
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_VERT_SPACING_MIN),
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_VERT_SPACING_MAX),
+                    String.valueOf(manager.getChunkBordersVertSpacing())));
+            configs.add(config(CFG_CHUNK_BORDERS_HORIZ_SPACING,
+                    context.getString(R.string.mod_config_chunk_borders_horiz_spacing),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_HORIZ_SPACING_DEFAULT),
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_HORIZ_SPACING_MIN),
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_HORIZ_SPACING_MAX),
+                    String.valueOf(manager.getChunkBordersHorizSpacing())));
+            configs.add(config(CFG_CHUNK_BORDERS_THICKNESS,
+                    context.getString(R.string.mod_config_chunk_borders_thickness),
+                    UnifiedMod.ConfigType.SLIDER_INT,
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_THICKNESS_DEFAULT),
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_THICKNESS_MIN),
+                    String.valueOf(InbuiltModManager.CHUNK_BORDERS_THICKNESS_MAX),
+                    String.valueOf(manager.getChunkBordersThickness())));
+            configs.add(config(CFG_CHUNK_BORDERS_COLOR_MAIN,
+                    context.getString(R.string.mod_config_chunk_borders_color_main),
+                    UnifiedMod.ConfigType.COLOR,
+                    InbuiltModManager.formatArgbColor(InbuiltModManager.CHUNK_BORDERS_COLOR_MAIN_DEFAULT),
+                    "", "",
+                    InbuiltModManager.formatArgbColor(manager.getChunkBordersColorMain())));
+            configs.add(config(CFG_CHUNK_BORDERS_COLOR_GRID,
+                    context.getString(R.string.mod_config_chunk_borders_color_grid),
+                    UnifiedMod.ConfigType.COLOR,
+                    InbuiltModManager.formatArgbColor(InbuiltModManager.CHUNK_BORDERS_COLOR_GRID_DEFAULT),
+                    "", "",
+                    InbuiltModManager.formatArgbColor(manager.getChunkBordersColorGrid())));
+            configs.add(config(CFG_CHUNK_BORDERS_COLOR_ADJ,
+                    context.getString(R.string.mod_config_chunk_borders_color_adj),
+                    UnifiedMod.ConfigType.COLOR,
+                    InbuiltModManager.formatArgbColor(InbuiltModManager.CHUNK_BORDERS_COLOR_ADJ_DEFAULT),
+                    "", "",
+                    InbuiltModManager.formatArgbColor(manager.getChunkBordersColorAdj())));
         }
         return configs;
     }
@@ -398,6 +457,34 @@ public final class InbuiltModuleProvider {
             case CFG_VIEW_MODEL_ITEM_SCALE:
                 manager.setViewModelItemScale(parseInt(value, manager.getViewModelItemScale()));
                 ViewModelMod.syncParams(manager);
+                break;
+            case CFG_CHUNK_BORDERS_RADIUS:
+                manager.setChunkBordersRadius(parseInt(value, manager.getChunkBordersRadius()));
+                ChunkBordersMod.syncParams(manager);
+                break;
+            case CFG_CHUNK_BORDERS_VERT_SPACING:
+                manager.setChunkBordersVertSpacing(parseInt(value, manager.getChunkBordersVertSpacing()));
+                ChunkBordersMod.syncParams(manager);
+                break;
+            case CFG_CHUNK_BORDERS_HORIZ_SPACING:
+                manager.setChunkBordersHorizSpacing(parseInt(value, manager.getChunkBordersHorizSpacing()));
+                ChunkBordersMod.syncParams(manager);
+                break;
+            case CFG_CHUNK_BORDERS_THICKNESS:
+                manager.setChunkBordersThickness(parseInt(value, manager.getChunkBordersThickness()));
+                ChunkBordersMod.syncParams(manager);
+                break;
+            case CFG_CHUNK_BORDERS_COLOR_MAIN:
+                manager.setChunkBordersColorMain(value);
+                ChunkBordersMod.syncParams(manager);
+                break;
+            case CFG_CHUNK_BORDERS_COLOR_GRID:
+                manager.setChunkBordersColorGrid(value);
+                ChunkBordersMod.syncParams(manager);
+                break;
+            case CFG_CHUNK_BORDERS_COLOR_ADJ:
+                manager.setChunkBordersColorAdj(value);
+                ChunkBordersMod.syncParams(manager);
                 break;
             case CFG_MACROS_EDIT: {
                 InbuiltOverlayManager overlayManager = InbuiltOverlayManager.getInstance();

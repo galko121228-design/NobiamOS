@@ -26,6 +26,7 @@ public class ModIconHelper {
             case ModIds.MACROS -> R.drawable.ic_mod_macros;
             case ModIds.FRIENDS -> R.drawable.ic_mod_friends;
             case ModIds.VIEW_MODEL -> R.drawable.ic_mod_viewmodel;
+            case ModIds.CHUNK_BORDERS -> R.drawable.ic_mod_chunkborders;
             default -> R.drawable.ic_settings;
         };
     }

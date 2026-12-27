@@ -1033,4 +1033,15 @@
     <string name="mod_config_view_model_rot_roll" formatted="false">Крен (roll, °)</string>
     <string name="mod_config_view_model_hand_scale" formatted="false">Масштаб руки (%)</string>
     <string name="mod_config_view_model_item_scale" formatted="false">Масштаб предмета (%)</string>
+
+    <!-- Chunk Borders -->
+    <string name="inbuilt_mod_chunk_borders">Chunk Borders</string>
+    <string name="inbuilt_mod_chunk_borders_desc">Рисует линии границ чанков вокруг игрока: текущий чанк, его внутреннюю сетку и границы соседних чанков. Только локальный экран, на сервер ничего не отправляется. Проверено только для Minecraft 1.21.80; на других сборках модуль остаётся выключенным.</string>
+    <string name="mod_config_chunk_borders_radius" formatted="false">Радиус соседних чанков</string>
+    <string name="mod_config_chunk_borders_vert_spacing" formatted="false">Шаг горизонтальных слоёв (0 = выкл.)</string>
+    <string name="mod_config_chunk_borders_horiz_spacing" formatted="false">Шаг вертикальной сетки (блоки)</string>
+    <string name="mod_config_chunk_borders_thickness" formatted="false">Толщина линий</string>
+    <string name="mod_config_chunk_borders_color_main" formatted="false">Цвет границы чанка</string>
+    <string name="mod_config_chunk_borders_color_grid" formatted="false">Цвет внутренней сетки</string>
+    <string name="mod_config_chunk_borders_color_adj" formatted="false">Цвет линий соседних чанков</string>
 </resources>

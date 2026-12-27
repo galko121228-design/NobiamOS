@@ -1046,4 +1046,15 @@ Migration must complete before Nobiam can continue.</string>
     <string name="mod_config_view_model_rot_roll" formatted="false">Roll (°)</string>
     <string name="mod_config_view_model_hand_scale" formatted="false">Hand Scale (%)</string>
     <string name="mod_config_view_model_item_scale" formatted="false">Item Scale (%)</string>
+
+    <!-- Chunk Borders -->
+    <string name="inbuilt_mod_chunk_borders">Chunk Borders</string>
+    <string name="inbuilt_mod_chunk_borders_desc">Draws chunk border lines around the player: the current chunk, its inner grid and neighbouring chunk borders. Local screen only, nothing is sent to the server. Verified for Minecraft 1.21.80 only; stays disabled on other builds.</string>
+    <string name="mod_config_chunk_borders_radius" formatted="false">Neighbour radius (chunks)</string>
+    <string name="mod_config_chunk_borders_vert_spacing" formatted="false">Horizontal layers spacing (0 = off)</string>
+    <string name="mod_config_chunk_borders_horiz_spacing" formatted="false">Vertical grid spacing (blocks)</string>
+    <string name="mod_config_chunk_borders_thickness" formatted="false">Line thickness</string>
+    <string name="mod_config_chunk_borders_color_main" formatted="false">Chunk border color</string>
+    <string name="mod_config_chunk_borders_color_grid" formatted="false">Inner grid color</string>
+    <string name="mod_config_chunk_borders_color_adj" formatted="false">Neighbour lines color</string>
 </resources>

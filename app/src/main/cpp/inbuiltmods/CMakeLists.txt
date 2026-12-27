@@ -24,6 +24,7 @@ add_library(inbuiltmods SHARED
     src/friends/friends.cpp
     src/deathpoint/deathpoint.cpp
     src/viewmodel/viewmodel.cpp
+    src/chunkborders/chunkborders.cpp
 )
 
 target_include_directories(inbuiltmods PRIVATE 
