@@ -63,26 +63,25 @@ constexpr std::string_view kModule = "libminecraftpe.so";
 constexpr std::string_view kRendererTypeName = "21HudMobEffectsRenderer";
 constexpr size_t kRenderVtableSlot = 17;
 
+// ---- 1.21.80 profile ----
 // provider->getLocalPlayer() (same accessor the armor HUD uses).
-constexpr size_t kProviderActorSlot = 0x108 / sizeof(void *);
+constexpr size_t kProviderActorSlot80 = 0x108 / sizeof(void *);
 
 // MobEffectInstance is a fixed 0x80-byte slot inside the actor's effect vector, indexed by id.
-constexpr size_t kEffectVectorStride = 0x80;
-constexpr size_t kEffectInstanceDurationOffset = 0x04;   // FUN_0ac841b8: ldr w0, [x0, #4]
-constexpr size_t kEffectInstanceAmplifierOffset = 0x20;  // FUN_0ac84254: ldr w0, [x0, #0x20]
-constexpr size_t kEffectDefColorOffset = 0x10;           // MobEffect ctor: RGBA floats +0x10..+0x1c
-
-constexpr uint32_t kCaptureIntervalMs = 100;  // effect timers are in 50 ms ticks
+constexpr size_t kEffectVectorStride80 = 0x80;
+constexpr size_t kEffectInstanceDurationOffset80 = 0x04;   // FUN_0ac841b8: ldr w0, [x0, #4]
+constexpr size_t kEffectInstanceAmplifierOffset80 = 0x20;  // FUN_0ac84254: ldr w0, [x0, #0x20]
+constexpr size_t kEffectDefColorOffset80 = 0x10;           // MobEffect ctor: RGBA floats +0x10..+0x1c
 
 // HudMobEffectsRenderer::render prologue (0x05f8fea0): SIMD saves, stp x29/x30, add x29, sp, #0x10
 // and the saved callee registers. All six integer argument registers x0..x5 are preserved.
-constexpr uint8_t kRenderEntry[] = {
+constexpr uint8_t kRenderEntry80[] = {
     0xef, 0x3b, 0xb6, 0x6d, 0xed, 0x33, 0x01, 0x6d, 0xeb, 0x2b, 0x02, 0x6d, 0xe9, 0x23, 0x03, 0x6d,
     0xfd, 0x7b, 0x04, 0xa9, 0xfd, 0x03, 0x01, 0x91, 0xfc, 0x6f, 0x05, 0xa9, 0xfa, 0x67, 0x06, 0xa9,
     0xf8, 0x5f, 0x07, 0xa9};
 // Pack19 pattern for the same function (offset +0x10, 32 bytes); covers the remaining saved
 // registers and the 0x15c0-byte frame allocation. Verified byte-for-byte in 1.21.80.
-constexpr uint8_t kRenderBodyPattern[] = {
+constexpr uint8_t kRenderBodyPattern80[] = {
     0xfd, 0x7b, 0x04, 0xa9, 0xfd, 0x03, 0x01, 0x91, 0xfc, 0x6f, 0x05, 0xa9, 0xfa, 0x67, 0x06, 0xa9,
     0xf8, 0x5f, 0x07, 0xa9, 0xf6, 0x57, 0x08, 0xa9, 0xf4, 0x4f, 0x09, 0xa9, 0xff, 0xc3, 0x15, 0xd1};
 constexpr size_t kRenderBodyPatternOffset = 0x10;
@@ -91,29 +90,137 @@ constexpr size_t kRenderBodyPatternOffset = 0x10;
 //   stp x29,x30; mov x29,sp; bl FUN_0b084268; cbz x0, trap; ldp x29,x30; ret; bl trap
 // Returns the vector pointer in x0; traps only when the actor has no mob-effects component
 // (the same precondition the vanilla renderer relies on).
-constexpr char kGetEffectsSignature[] =
+constexpr char kGetEffectsSignature80[] =
     "fd 7b bf a9 fd 03 00 91 03 01 00 94 60 00 00 b4 "
     "fd 7b c1 a8 c0 03 5f d6 7d da 68 96";
-constexpr uint8_t kGetEffectsEntry[] = {
+constexpr uint8_t kGetEffectsEntry80[] = {
     0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0x03, 0x01, 0x00, 0x94, 0x60, 0x00,
     0x00, 0xb4, 0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 0x03, 0x5f, 0xd6, 0x7d, 0xda, 0x68, 0x96};
 
 // FUN_0ac82d44(id) -> MobEffect*: cmp w0,#0x24; b.ls load; mov x0,xzr; ret;
 // load: adrp/add &DAT_0ed98040; ldr x0,[x8,w0,uxtw #3]; ret. Occurrence count in 1.21.80: 1.
-constexpr char kGetEffectDefSignature[] =
+constexpr char kGetEffectDefSignature80[] =
     "1f 90 00 71 69 00 00 54 e0 03 1f aa c0 03 5f d6 "
     "a8 08 02 d0 08 01 01 91 00 59 60 f8 c0 03 5f d6";
-constexpr uint8_t kGetEffectDefEntry[] = {
+constexpr uint8_t kGetEffectDefEntry80[] = {
     0x1f, 0x90, 0x00, 0x71, 0x69, 0x00, 0x00, 0x54, 0xe0, 0x03, 0x1f, 0xaa, 0xc0, 0x03, 0x5f, 0xd6,
     0xa8, 0x08, 0x02, 0xd0, 0x08, 0x01, 0x01, 0x91, 0x00, 0x59, 0x60, 0xf8, 0xc0, 0x03, 0x5f, 0xd6};
 
 // FUN_0ac8389c(effect) -> 1 when the definition is visible:
 //   ldr w8,[x0,#0x88]; mvn w8,w8; lsr w0,w8,#0x1f; ret (bit 31 clear = shown).
 // Occurrence count in 1.21.80: 1.
-constexpr char kIsDisplayedSignature[] =
+constexpr char kIsDisplayedSignature80[] =
     "08 88 40 b9 e8 03 28 2a 00 7d 1f 53 c0 03 5f d6";
-constexpr uint8_t kIsDisplayedEntry[] = {
+constexpr uint8_t kIsDisplayedEntry80[] = {
     0x08, 0x88, 0x40, 0xb9, 0xe8, 0x03, 0x28, 0x2a, 0x00, 0x7d, 0x1f, 0x53, 0xc0, 0x03, 0x5f, 0xd6};
+
+// ---- 1.26.60 profile (libminecraftpe.so 1.26.60.4) ----
+// HudMobEffectsRenderer::render at slot 17 -> 0x9a1fae8 (0x165c bytes). It reads the actor
+// through provider vtable slot 0xf8/8 = 31, resolves the effect vector through the ECS
+// component lookup 0xfdad2f0 (three identical copies exist: 0xfa86180, 0xfdac81c, 0xfdad2f0),
+// iterates 0xa0-byte slots from index 1 (slot 0 is the sentinel at &0x141d8a40), looks up the
+// definition via 0x10101a80 (cmp w0,#0x26; table at 0x141d8908), gates it through
+// 0x101025bc (same 16-byte body as 1.21.80) and reads duration via 0x10102e60
+// (ldr w0,[x0,#4]). The amplifier offset +0x20 is verified by the potency formatter at
+// 0x1010366c (ldr w8,[x21,#0x20]; sub w8,w8,#1; cmp w8,#4) and the accessor at 0x10102efc.
+// The MobEffect constructor at 0x100fc9e0 stores RGBA floats at +0x10..+0x1c and the hidden
+// gate at +0x88 (bit 31 set = hidden), identical to 1.21.80.
+constexpr size_t kProviderActorSlot60 = 0xf8 / sizeof(void *);
+constexpr size_t kEffectVectorStride60 = 0xa0;
+constexpr size_t kEffectInstanceDurationOffset60 = 0x04;
+constexpr size_t kEffectInstanceAmplifierOffset60 = 0x20;
+constexpr size_t kEffectDefColorOffset60 = 0x10;
+
+constexpr uintptr_t kRenderRva60 = 0x9a1fae8;
+constexpr uintptr_t kGetEffectsRva60 = 0xfdad2f0;
+constexpr uintptr_t kGetEffectDefRva60 = 0x10101a80;
+constexpr uintptr_t kIsDisplayedRva60 = 0x101025bc;
+
+constexpr uint8_t kRenderEntry60[] = {
+    0xef, 0x3b, 0xb6, 0x6d, 0xed, 0x33, 0x01, 0x6d, 0xeb, 0x2b, 0x02, 0x6d, 0xe9, 0x23, 0x03, 0x6d,
+    0xfd, 0x7b, 0x04, 0xa9, 0xfc, 0x6f, 0x05, 0xa9, 0xfa, 0x67, 0x06, 0xa9, 0xf8, 0x5f, 0x07, 0xa9,
+    0xf6, 0x57, 0x08, 0xa9, 0xf4, 0x4f, 0x09, 0xa9, 0xfd, 0x03, 0x01, 0x91, 0xff, 0x03, 0x17, 0xd1,
+    0x5c, 0xd0, 0x3b, 0xd5, 0xf3, 0x03, 0x02, 0xaa};
+constexpr uint8_t kRenderBodyPattern60[] = {
+    0xfd, 0x7b, 0x04, 0xa9, 0xfc, 0x6f, 0x05, 0xa9, 0xfa, 0x67, 0x06, 0xa9, 0xf8, 0x5f, 0x07, 0xa9,
+    0xf6, 0x57, 0x08, 0xa9, 0xf4, 0x4f, 0x09, 0xa9, 0xfd, 0x03, 0x01, 0x91, 0xff, 0x03, 0x17, 0xd1,
+    0x5c, 0xd0, 0x3b, 0xd5, 0xf3, 0x03, 0x02, 0xaa};
+// Full 0xd0-byte body of the ECS mob-effects component resolver (returns the vector in x0).
+constexpr uint8_t kGetEffectsEntry60[] = {
+    0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0x09, 0x08, 0x40, 0xf9, 0x0a, 0xaa, 0x96, 0x52,
+    0x2a, 0xd4, 0xbc, 0x72, 0x2b, 0xa1, 0x43, 0xa9, 0x08, 0x01, 0x0b, 0xcb, 0x08, 0xfd, 0x43, 0xd3,
+    0x08, 0x05, 0x00, 0x51, 0x0c, 0x01, 0x0a, 0x8a, 0x08, 0x18, 0x40, 0xb9, 0x6b, 0x0d, 0x0c, 0x8b,
+    0x2c, 0x29, 0x40, 0xf9, 0x6b, 0x01, 0x40, 0xf9, 0x7f, 0x05, 0x00, 0xb1, 0x80, 0x04, 0x00, 0x54,
+    0x8b, 0x15, 0x0b, 0x8b, 0x6d, 0x09, 0x40, 0xb9, 0xbf, 0x01, 0x0a, 0x6b, 0x41, 0xff, 0xff, 0x54,
+    0x29, 0x2d, 0x40, 0xf9, 0x7f, 0x01, 0x09, 0xeb, 0xa0, 0x03, 0x00, 0x54, 0x69, 0x09, 0x40, 0xf9,
+    0x69, 0x03, 0x00, 0xb4, 0x2a, 0xb1, 0x40, 0xa9, 0x0b, 0x45, 0x4b, 0xd3, 0x8c, 0x01, 0x0a, 0xcb,
+    0x7f, 0x0d, 0x8c, 0xeb, 0xc2, 0x02, 0x00, 0x54, 0x4a, 0x79, 0x6b, 0xf8, 0x8a, 0x02, 0x00, 0xb4,
+    0x0b, 0x45, 0x40, 0x92, 0x08, 0x35, 0x0e, 0x12, 0x6b, 0x29, 0x40, 0x92, 0x4a, 0x79, 0x6b, 0xb8,
+    0xeb, 0x43, 0x1f, 0x32, 0x48, 0x01, 0x08, 0x4a, 0x1f, 0x01, 0x0b, 0x6b, 0x88, 0x01, 0x00, 0x54,
+    0x48, 0xfd, 0x44, 0xd3, 0x29, 0x29, 0x40, 0xf9, 0x08, 0x29, 0x7d, 0x92, 0x28, 0x69, 0x68, 0xf8,
+    0xe8, 0x00, 0x00, 0xb4, 0x49, 0x45, 0x40, 0x92, 0x0a, 0x03, 0x80, 0x52, 0x29, 0x19, 0x40, 0x92,
+    0x20, 0x21, 0xaa, 0x9b, 0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 0x03, 0x5f, 0xd6, 0xeb, 0xdd, 0x2b, 0x96};
+// Whole 0x20-byte definition lookup (cmp w0,#0x26; else table[id] at 0x141d8908).
+constexpr uint8_t kGetEffectDefEntry60[] = {
+    0x1f, 0x98, 0x00, 0x71, 0x69, 0x00, 0x00, 0x54, 0xe0, 0x03, 0x1f, 0xaa, 0xc0, 0x03, 0x5f, 0xd6,
+    0xa8, 0x06, 0x02, 0xf0, 0x08, 0x21, 0x24, 0x91, 0x00, 0x59, 0x60, 0xf8, 0xc0, 0x03, 0x5f, 0xd6};
+// Whole 0x10-byte hidden-gate test (bit 31 clear = shown), identical body to 1.21.80.
+constexpr uint8_t kIsDisplayedEntry60[] = {
+    0x08, 0x88, 0x40, 0xb9, 0xe8, 0x03, 0x28, 0x2a, 0x00, 0x7d, 0x1f, 0x53, 0xc0, 0x03, 0x5f, 0xd6};
+
+struct Profile {
+    const char *name;
+    uintptr_t renderRva;      // 0 = resolve helper functions by signature (1.21.80)
+    uintptr_t getEffectsRva;
+    uintptr_t getEffectDefRva;
+    uintptr_t isDisplayedRva;
+    const uint8_t *renderEntry;
+    size_t renderEntrySize;
+    const uint8_t *renderBody;
+    size_t renderBodySize;
+    size_t renderBodyOffset;
+    const uint8_t *getEffectsEntry;
+    size_t getEffectsEntrySize;
+    const uint8_t *getEffectDefEntry;
+    size_t getEffectDefEntrySize;
+    const uint8_t *isDisplayedEntry;
+    size_t isDisplayedEntrySize;
+    size_t providerActorSlot;
+    size_t effectVectorStride;
+    size_t durationOffset;
+    size_t amplifierOffset;
+    size_t colorOffset;
+};
+
+// Newest first. A profile is accepted only when the anchor renderer and every helper
+// match byte-for-byte.
+constexpr Profile kProfiles[] = {
+    {"1.26.60", kRenderRva60, kGetEffectsRva60, kGetEffectDefRva60, kIsDisplayedRva60,
+     kRenderEntry60, sizeof(kRenderEntry60),
+     kRenderBodyPattern60, sizeof(kRenderBodyPattern60), kRenderBodyPatternOffset,
+     kGetEffectsEntry60, sizeof(kGetEffectsEntry60),
+     kGetEffectDefEntry60, sizeof(kGetEffectDefEntry60),
+     kIsDisplayedEntry60, sizeof(kIsDisplayedEntry60),
+     kProviderActorSlot60, kEffectVectorStride60, kEffectInstanceDurationOffset60,
+     kEffectInstanceAmplifierOffset60, kEffectDefColorOffset60},
+    {"1.21.80", 0, 0, 0, 0,
+     kRenderEntry80, sizeof(kRenderEntry80),
+     kRenderBodyPattern80, sizeof(kRenderBodyPattern80), kRenderBodyPatternOffset,
+     kGetEffectsEntry80, sizeof(kGetEffectsEntry80),
+     kGetEffectDefEntry80, sizeof(kGetEffectDefEntry80),
+     kIsDisplayedEntry80, sizeof(kIsDisplayedEntry80),
+     kProviderActorSlot80, kEffectVectorStride80, kEffectInstanceDurationOffset80,
+     kEffectInstanceAmplifierOffset80, kEffectDefColorOffset80},
+};
+
+// Active profile geometry, chosen once at install time.
+size_t g_providerActorSlot = kProviderActorSlot80;
+size_t g_effectVectorStride = kEffectVectorStride80;
+size_t g_effectInstanceDurationOffset = kEffectInstanceDurationOffset80;
+size_t g_effectInstanceAmplifierOffset = kEffectInstanceAmplifierOffset80;
+size_t g_effectDefColorOffset = kEffectDefColorOffset80;
+
+constexpr uint32_t kCaptureIntervalMs = 100;  // effect timers are in 50 ms ticks
 
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_initialized{false};
@@ -193,7 +300,7 @@ void capture(void *provider) {
     void *actor = nullptr;
     void **providerVtable = *reinterpret_cast<void ***>(provider);
     if (providerVtable != nullptr) {
-        auto getActor = reinterpret_cast<void *(*)(void *)>(providerVtable[kProviderActorSlot]);
+        auto getActor = reinterpret_cast<void *(*)(void *)>(providerVtable[g_providerActorSlot]);
         if (getActor != nullptr) {
             actor = getActor(provider);
         }
@@ -214,11 +321,11 @@ void capture(void *provider) {
                               (begin & 0x7u) == 0 && (end & 0x7u) == 0;
             if (sane) {
                 const uintptr_t bytes = end - begin;
-                const size_t slots = static_cast<size_t>(bytes / kEffectVectorStride);
+                const size_t slots = static_cast<size_t>(bytes / g_effectVectorStride);
                 const size_t limit = std::min<size_t>(slots, static_cast<size_t>(kMaxEffectId + 1));
                 for (size_t id = 1; id < limit && count < kMaxEffects; ++id) {
                     const uint8_t *slot =
-                        reinterpret_cast<const uint8_t *>(begin) + id * kEffectVectorStride;
+                        reinterpret_cast<const uint8_t *>(begin) + id * g_effectVectorStride;
 
                     // FUN_0ac84adc(slot, sentinel) is `*(u32*)slot != *(u32*)sentinel` (slot 0 is
                     // the sentinel with id 0). The vector is indexed by effect id, so a live slot
@@ -240,11 +347,11 @@ void capture(void *provider) {
                     int32_t duration = 0;
                     int32_t amplifier = 0;
                     float rgba[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                    std::memcpy(&duration, slot + kEffectInstanceDurationOffset, sizeof(duration));
-                    std::memcpy(&amplifier, slot + kEffectInstanceAmplifierOffset,
+                    std::memcpy(&duration, slot + g_effectInstanceDurationOffset, sizeof(duration));
+                    std::memcpy(&amplifier, slot + g_effectInstanceAmplifierOffset,
                                 sizeof(amplifier));
                     std::memcpy(rgba,
-                                static_cast<const uint8_t *>(effectDef) + kEffectDefColorOffset,
+                                static_cast<const uint8_t *>(effectDef) + g_effectDefColorOffset,
                                 sizeof(rgba));
 
                     RawEffect &effect = raw[count++];
@@ -295,62 +402,90 @@ void renderDetour(void *self, void *arg1, void *provider, void *layout, void *un
 }
 
 bool installHook() {
-    const uintptr_t render = pl::memory::resolveVtableFunction(
-        kRendererTypeName, kRenderVtableSlot, kModule);
-    if (render == 0 || !isExecutable(reinterpret_cast<const void *>(render)) ||
-        !matchesEntry(render, kRenderEntry, sizeof(kRenderEntry)) ||
-        !matchesEntry(render + kRenderBodyPatternOffset, kRenderBodyPattern,
-                      sizeof(kRenderBodyPattern))) {
-        LOGE("HudMobEffectsRenderer::render was not found or did not match the 1.21.80 profile "
-             "(slot %zu at 0x%" PRIxPTR ")",
-             kRenderVtableSlot, render);
+    // Try each byte-verified profile (newest first).
+    const Profile *profile = nullptr;
+    uintptr_t render = 0;
+    uintptr_t getEffects = 0;
+    uintptr_t getEffectDef = 0;
+    uintptr_t isDisplayed = 0;
+
+    for (const Profile &candidate : kProfiles) {
+        const uintptr_t r = pl::memory::resolveVtableFunction(
+            kRendererTypeName, kRenderVtableSlot, kModule);
+        if (r == 0 || !isExecutable(reinterpret_cast<const void *>(r)) ||
+            !matchesEntry(r, candidate.renderEntry, candidate.renderEntrySize) ||
+            !matchesEntry(r + candidate.renderBodyOffset, candidate.renderBody,
+                          candidate.renderBodySize)) {
+            continue;
+        }
+
+        uintptr_t effects = 0;
+        uintptr_t def = 0;
+        uintptr_t gate = 0;
+        if (candidate.renderRva != 0) {
+            if (r < candidate.renderRva) {
+                continue;
+            }
+            const uintptr_t base = r - candidate.renderRva;
+            effects = base + candidate.getEffectsRva;
+            def = base + candidate.getEffectDefRva;
+            gate = base + candidate.isDisplayedRva;
+        } else {
+            const std::array<std::string, 3> signatures{
+                std::string(kGetEffectsSignature80), std::string(kGetEffectDefSignature80),
+                std::string(kIsDisplayedSignature80)};
+            const auto found =
+                pl::memory::resolveSignatures(std::span<const std::string>(signatures), kModule);
+            const auto lookup = [&found](const char *signature) -> uintptr_t {
+                const auto it = found.find(signature);
+                return it == found.end() ? 0 : it->second;
+            };
+            effects = lookup(kGetEffectsSignature80);
+            def = lookup(kGetEffectDefSignature80);
+            gate = lookup(kIsDisplayedSignature80);
+        }
+
+        if (effects == 0 || !isExecutable(reinterpret_cast<const void *>(effects)) ||
+            !matchesEntry(effects, candidate.getEffectsEntry, candidate.getEffectsEntrySize)) {
+            continue;
+        }
+        if (def == 0 || !isExecutable(reinterpret_cast<const void *>(def)) ||
+            !matchesEntry(def, candidate.getEffectDefEntry, candidate.getEffectDefEntrySize)) {
+            continue;
+        }
+        if (gate == 0 || !isExecutable(reinterpret_cast<const void *>(gate)) ||
+            !matchesEntry(gate, candidate.isDisplayedEntry, candidate.isDisplayedEntrySize)) {
+            continue;
+        }
+
+        profile = &candidate;
+        render = r;
+        getEffects = effects;
+        getEffectDef = def;
+        isDisplayed = gate;
+        break;
+    }
+    if (profile == nullptr) {
+        LOGE("potion HUD: no verified profile matched (1.26.60 / 1.21.80); render slot %zu at 0x%"
+             PRIxPTR,
+             kRenderVtableSlot,
+             pl::memory::resolveVtableFunction(kRendererTypeName, kRenderVtableSlot, kModule));
         return false;
     }
 
-    // One pass over the game library for all three signatures instead of one full scan each.
-    const std::array<std::string, 3> signatures{std::string(kGetEffectsSignature),
-                                                std::string(kGetEffectDefSignature),
-                                                std::string(kIsDisplayedSignature)};
-    const auto found = pl::memory::resolveSignatures(
-        std::span<const std::string>(signatures), kModule);
-    const auto lookup = [&found](const char *signature) -> uintptr_t {
-        const auto it = found.find(signature);
-        return it == found.end() ? 0 : it->second;
-    };
-
-    const uintptr_t getEffects = lookup(kGetEffectsSignature);
-    if (getEffects == 0 || !isExecutable(reinterpret_cast<const void *>(getEffects)) ||
-        !matchesEntry(getEffects, kGetEffectsEntry, sizeof(kGetEffectsEntry))) {
-        LOGE("mob effect vector resolver was not found or did not match (0x%" PRIxPTR ")",
-             getEffects);
-        return false;
-    }
-
-    const uintptr_t getEffectDef = lookup(kGetEffectDefSignature);
-    if (getEffectDef == 0 || !isExecutable(reinterpret_cast<const void *>(getEffectDef)) ||
-        !matchesEntry(getEffectDef, kGetEffectDefEntry, sizeof(kGetEffectDefEntry))) {
-        LOGE("mob effect definition lookup was not found or did not match (0x%" PRIxPTR ")",
-             getEffectDef);
-        return false;
-    }
-
-    const uintptr_t isDisplayed = lookup(kIsDisplayedSignature);
-    if (isDisplayed == 0 || !isExecutable(reinterpret_cast<const void *>(isDisplayed)) ||
-        !matchesEntry(isDisplayed, kIsDisplayedEntry, sizeof(kIsDisplayedEntry))) {
-        LOGE("mob effect display gate was not found or did not match (0x%" PRIxPTR ")",
-             isDisplayed);
-        return false;
-    }
-
-    // Resolution failures above are retryable (the game library may simply not be loaded yet).
-    // The first actual hook call is not: if it half-succeeds, a second attempt could stack a
-    // detour on an already patched prologue.
+    // The first actual hook call is not retryable: if it half-succeeds, a second attempt could
+    // stack a detour on an already patched prologue.
     bool expected = false;
     if (!g_installAttempted.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
         LOGE("potion hook installation was already attempted and did not complete");
         return false;
     }
 
+    g_providerActorSlot = profile->providerActorSlot;
+    g_effectVectorStride = profile->effectVectorStride;
+    g_effectInstanceDurationOffset = profile->durationOffset;
+    g_effectInstanceAmplifierOffset = profile->amplifierOffset;
+    g_effectDefColorOffset = profile->colorOffset;
     g_getEffects = reinterpret_cast<GetEffectsFn>(getEffects);
     g_getEffectDef = reinterpret_cast<GetEffectDefFn>(getEffectDef);
     g_isDisplayed = reinterpret_cast<IsDisplayedFn>(isDisplayed);
@@ -365,9 +500,9 @@ bool installHook() {
         return false;
     }
 
-    LOGI("potion HUD ready (render 0x%" PRIxPTR ", effects 0x%" PRIxPTR
+    LOGI("potion HUD profile %s selected (render 0x%" PRIxPTR ", effects 0x%" PRIxPTR
          ", def 0x%" PRIxPTR ", gate 0x%" PRIxPTR ")",
-         render, getEffects, getEffectDef, isDisplayed);
+         profile->name, render, getEffects, getEffectDef, isDisplayed);
     return true;
 }
 

@@ -157,15 +157,16 @@ public final class MinecraftVersionCompatibility {
 
     /**
      * The potion HUD hooks {@code HudMobEffectsRenderer::render} (vtable slot 17) and reads the
-     * effect vector, effect definitions and display gate through byte-verified helper signatures.
-     * The vtable slot, helper bodies and structure offsets were verified against 1.21.80 only, so
-     * the native module must stay off everywhere else and fail closed instead of guessing.
+     * effect vector, effect definitions and display gate through byte-verified helper bodies.
+     * Profiles exist for 1.21.80 (helper signatures, 0x80-byte slots) and 1.26.60 (RVA table
+     * 0x141d8908, 0xa0-byte slots, helpers verified by full entry bytes); native picks the
+     * first fully matching profile and fails closed everywhere else.
      */
     public static boolean hasPotionHudProfile(String version) {
         int[] parts = parseNormalized(version);
         return parts != null && parts.length >= 3
-                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
-                && (parts.length < 4 || parts[3] <= 99);
+                && parts[0] == 1 && (parts[1] == 21 && parts[2] == 80
+                || is12660ProfileVersion(version));
     }
 
     public static boolean hasPotionHudProfile() {
@@ -244,17 +245,31 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
+     * True for the 1.26.60 family (26.60.x normalizes to 1.26.60.x). Native
+     * profiles for this family are selected by full entry-byte verification and
+     * fail closed when any byte differs.
+     */
+    public static boolean is12660ProfileVersion(String version) {
+        int[] parts = parseNormalized(version);
+        return parts != null && parts.length >= 3
+                && parts[0] == 1 && parts[1] == 26 && parts[2] == 60
+                && (parts.length < 4 || parts[3] <= 99);
+    }
+
+    /**
      * DeathPoint hooks LocalPlayer::tick (vtable slot 25, RVA 0x6540bf4) and
      * LocalPlayer::handleActorEvent (slot 70, RVA 0x654a460) and reads the
      * position getter (slot 12, RVA 0xaf67aa8) plus the head rotation reader
-     * (RVA 0xaf86004). All addresses and entry bytes were verified against
-     * 1.21.80 only, so the native module must stay off everywhere else and
-     * fail closed instead of guessing.
+     * (RVA 0xaf86004) on 1.21.80. On 1.26.60 getPosition moved to slot 13
+     * (RVA 0xfd8e62c), tick is 0xaf5e460, handleActorEvent is 0x1020b574 and
+     * the head rotation reader is 0xfdafbbc. Native verifies every entry byte
+     * and fails closed when anything differs.
      */
     public static boolean hasDeathPointProfile(String version) {
         int[] parts = parseNormalized(version);
         return parts != null && parts.length >= 3
-                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && parts[0] == 1 && ((parts[1] == 21 && parts[2] == 80)
+                || (parts[1] == 26 && parts[2] == 60))
                 && (parts.length < 4 || parts[3] <= 99);
     }
 

@@ -56,21 +56,20 @@ namespace {
 constexpr const char *kModule = "libminecraftpe.so";
 constexpr const char *kLocalPlayerTypeName = "11LocalPlayer";
 
-// LocalPlayer primary vtable slots (byte offset / sizeof(void *)).
-constexpr size_t kGetPositionVtableSlot = 0x60 / sizeof(void *);   // 12
-constexpr size_t kTickVtableSlot = 0xc8 / sizeof(void *);          // 25
-constexpr size_t kActorEventVtableSlot = 0x230 / sizeof(void *);   // 70
-
-constexpr uintptr_t kGetPositionRva = 0xaf67aa8;
-constexpr uintptr_t kTickRva = 0x6540bf4;
-constexpr uintptr_t kActorEventRva = 0x654a460;
-constexpr uintptr_t kHeadRotationRva = 0xaf86004;
-
 constexpr int kActorEventDeath = 3;
+
+// ---- 1.21.80 profile ----
+constexpr size_t kGetPositionVtableSlot80 = 0x60 / sizeof(void *);   // 12
+constexpr size_t kTickVtableSlot80 = 0xc8 / sizeof(void *);          // 25
+constexpr size_t kActorEventVtableSlot80 = 0x230 / sizeof(void *);   // 70
+constexpr uintptr_t kGetPositionRva80 = 0xaf67aa8;
+constexpr uintptr_t kTickRva80 = 0x6540bf4;
+constexpr uintptr_t kActorEventRva80 = 0x654a460;
+constexpr uintptr_t kHeadRotationRva80 = 0xaf86004;
 
 // LocalPlayer::handleActorEvent 0x654a460 (same bytes verified by AutoTotem):
 // sub sp,sp,#0xb0; str d8,[sp,#0x70]; stp x29,x30,[sp,#0x78]; ...
-constexpr uint8_t kActorEventEntry[] = {
+constexpr uint8_t kActorEventEntry80[] = {
     0xff, 0xc3, 0x02, 0xd1, 0xe8, 0x3b, 0x00, 0xfd,
     0xfd, 0xfb, 0x07, 0xa9, 0xfd, 0xe3, 0x01, 0x91,
     0xf7, 0x47, 0x00, 0xf9, 0xf6, 0x57, 0x09, 0xa9,
@@ -82,7 +81,7 @@ constexpr uint8_t kActorEventEntry[] = {
 // getPosition 0xaf67aa8: stp x29,x30,[sp,#-0x10]!; mov x29,sp;
 // ldr x8,[x0,#0x208]; cbz x8,#0xaf67ac8; ldp s0,s1,[x8]; ldr s2,[x8,#8];
 // ldp x29,x30,[sp],#0x10; ret
-constexpr uint8_t kGetPositionEntry[] = {
+constexpr uint8_t kGetPositionEntry80[] = {
     0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91,
     0x08, 0x04, 0x41, 0xf9, 0xa8, 0x00, 0x00, 0xb4,
     0x00, 0x05, 0x40, 0x2d, 0x02, 0x09, 0x40, 0xbd,
@@ -92,12 +91,79 @@ constexpr uint8_t kGetPositionEntry[] = {
 // Head rotation reader 0xaf86004: ldr x9,[x0,#0x10];
 // mov w10,#0x7211; movk w10,#0xbabe,lsl#16; movi d0,#0; ...
 // (component 0xbabe7211 = ActorHeadRotationComponent).
-constexpr uint8_t kHeadRotationEntry[] = {
+constexpr uint8_t kHeadRotationEntry80[] = {
     0x09, 0x08, 0x40, 0xf9, 0x2a, 0x42, 0x8e, 0x52,
     0xca, 0x57, 0xb7, 0x72, 0x00, 0xe4, 0x00, 0x2f,
     0x2b, 0xa1, 0x43, 0xa9, 0x08, 0x01, 0x0b, 0xcb,
     0x08, 0xfd, 0x43, 0xd3, 0x08, 0x05, 0x00, 0x51,
     0x08, 0x01, 0x0a, 0x8a,
+};
+
+// ---- 1.26.60 profile (libminecraftpe.so 1.26.60.4) ----
+// LocalPlayer primary vtable 0x139f6e90: getPosition moved to slot 13
+// (0xfd8e62c, loader at actor+0x228), tick stays slot 25 and
+// handleActorEvent stays slot 70. Head rotation reader moved to 0xfdafbbc
+// (same ECS component 0xbabe7211 lookup, returns {current, previous}).
+constexpr size_t kGetPositionVtableSlot60 = 13;
+constexpr size_t kTickVtableSlot60 = 25;
+constexpr size_t kActorEventVtableSlot60 = 70;
+constexpr uintptr_t kGetPositionRva60 = 0xfd8e62c;
+constexpr uintptr_t kTickRva60 = 0xaf5e460;
+constexpr uintptr_t kActorEventRva60 = 0x1020b574;
+constexpr uintptr_t kHeadRotationRva60 = 0xfdafbbc;
+
+constexpr uint8_t kActorEventEntry60[] = {
+    0xfd, 0x7b, 0xbd, 0xa9, 0xf6, 0x57, 0x01, 0xa9,
+    0xf4, 0x4f, 0x02, 0xa9, 0xfd, 0x03, 0x00, 0x91,
+    0x0a, 0x08, 0x40, 0xf9, 0x29, 0x6f, 0x8a, 0x52,
+    0x13, 0x0c, 0x45, 0xf9, 0x89, 0x70, 0xa1, 0x72,
+    0x48, 0x41, 0x40, 0xb9, 0x4b, 0x1d, 0x40, 0xf9,
+    0x08, 0x01, 0x0b, 0x4b, 0x08, 0x7d, 0x03, 0x53,
+};
+
+// getPosition 0xfd8e62c: ldr x8,[x0,#0x228]; ldp s0,s1,[x8];
+// ldr s2,[x8,#8]; ret (16 bytes, the whole function).
+constexpr uint8_t kGetPositionEntry60[] = {
+    0x08, 0x14, 0x41, 0xf9, 0x00, 0x05, 0x40, 0x2d,
+    0x02, 0x09, 0x40, 0xbd, 0xc0, 0x03, 0x5f, 0xd6,
+};
+
+constexpr uint8_t kHeadRotationEntry60[] = {
+    0x09, 0x08, 0x40, 0xf9, 0x2a, 0x42, 0x8e, 0x52,
+    0x00, 0xe4, 0x00, 0x2f, 0xca, 0x57, 0xb7, 0x72,
+    0x2b, 0xa1, 0x43, 0xa9, 0x08, 0x01, 0x0b, 0xcb,
+    0x08, 0xfd, 0x43, 0xd3, 0x08, 0x05, 0x00, 0x51,
+    0x0c, 0x01, 0x0a, 0x8a,
+};
+
+struct Profile {
+    const char *name;
+    size_t getPositionSlot;
+    size_t tickSlot;
+    size_t actorEventSlot;
+    uintptr_t getPositionRva;
+    uintptr_t tickRva;
+    uintptr_t actorEventRva;
+    uintptr_t headRotationRva;
+    const uint8_t *actorEventEntry;
+    size_t actorEventEntrySize;
+    const uint8_t *getPositionEntry;
+    size_t getPositionEntrySize;
+    const uint8_t *headRotationEntry;
+    size_t headRotationEntrySize;
+};
+
+constexpr Profile kProfiles[] = {
+    {"1.26.60", kGetPositionVtableSlot60, kTickVtableSlot60, kActorEventVtableSlot60,
+     kGetPositionRva60, kTickRva60, kActorEventRva60, kHeadRotationRva60,
+     kActorEventEntry60, sizeof(kActorEventEntry60),
+     kGetPositionEntry60, sizeof(kGetPositionEntry60),
+     kHeadRotationEntry60, sizeof(kHeadRotationEntry60)},
+    {"1.21.80", kGetPositionVtableSlot80, kTickVtableSlot80, kActorEventVtableSlot80,
+     kGetPositionRva80, kTickRva80, kActorEventRva80, kHeadRotationRva80,
+     kActorEventEntry80, sizeof(kActorEventEntry80),
+     kGetPositionEntry80, sizeof(kGetPositionEntry80),
+     kHeadRotationEntry80, sizeof(kHeadRotationEntry80)},
 };
 
 constexpr uint64_t kPlayerStaleMs = 1000;
@@ -285,51 +351,55 @@ void actorEventDetour(void *self, int eventId, int data) {
 }
 
 bool installHooks() {
-    // Anchor: LocalPlayer::handleActorEvent (pristine prologue in 1.21.80).
-    const uintptr_t eventTarget = pl::memory::resolveVtableFunction(
-        kLocalPlayerTypeName, kActorEventVtableSlot, kModule);
-    if (eventTarget == 0 || eventTarget < kActorEventRva ||
-        !isExecutable(reinterpret_cast<const void *>(eventTarget)) ||
-        !matchesEntry(eventTarget, kActorEventEntry, sizeof(kActorEventEntry))) {
-        LOGE("LocalPlayer::handleActorEvent slot %zu at 0x%" PRIxPTR
-             " did not match the verified 1.21.80 profile",
-             kActorEventVtableSlot, eventTarget);
+    // Try each byte-verified profile (newest first). Only a build where the
+    // anchor, tick, getPosition and head-rotation reader all match is accepted.
+    const Profile *profile = nullptr;
+    uintptr_t eventTarget = 0;
+    uintptr_t tickTarget = 0;
+    uintptr_t getPositionTarget = 0;
+    uintptr_t headRotationTarget = 0;
+    for (const Profile &candidate : kProfiles) {
+        const uintptr_t ev = pl::memory::resolveVtableFunction(
+            kLocalPlayerTypeName, candidate.actorEventSlot, kModule);
+        if (ev == 0 || ev < candidate.actorEventRva ||
+            !isExecutable(reinterpret_cast<const void *>(ev)) ||
+            !matchesEntry(ev, candidate.actorEventEntry,
+                          candidate.actorEventEntrySize)) {
+            continue;
+        }
+        const uintptr_t base = ev - candidate.actorEventRva;
+        const uintptr_t tick = pl::memory::resolveVtableFunction(
+            kLocalPlayerTypeName, candidate.tickSlot, kModule);
+        if (tick == 0 || !isExecutable(reinterpret_cast<const void *>(tick)) ||
+            tick != base + candidate.tickRva) {
+            continue;
+        }
+        const uintptr_t pos = pl::memory::resolveVtableFunction(
+            kLocalPlayerTypeName, candidate.getPositionSlot, kModule);
+        if (pos == 0 || !isExecutable(reinterpret_cast<const void *>(pos)) ||
+            pos != base + candidate.getPositionRva ||
+            !matchesEntry(pos, candidate.getPositionEntry,
+                          candidate.getPositionEntrySize)) {
+            continue;
+        }
+        const uintptr_t head = base + candidate.headRotationRva;
+        if (!isExecutable(reinterpret_cast<const void *>(head)) ||
+            !matchesEntry(head, candidate.headRotationEntry,
+                          candidate.headRotationEntrySize)) {
+            continue;
+        }
+        profile = &candidate;
+        eventTarget = ev;
+        tickTarget = tick;
+        getPositionTarget = pos;
+        headRotationTarget = head;
+        break;
+    }
+    if (profile == nullptr) {
+        LOGE("DeathPoint: no verified profile matched (1.26.60 / 1.21.80)");
         return false;
     }
-    const uintptr_t base = eventTarget - kActorEventRva;
-
-    const uintptr_t tickTarget = pl::memory::resolveVtableFunction(
-        kLocalPlayerTypeName, kTickVtableSlot, kModule);
-    if (tickTarget == 0 || !isExecutable(reinterpret_cast<const void *>(tickTarget)) ||
-        tickTarget != base + kTickRva) {
-        LOGE("LocalPlayer::tick slot %zu at 0x%" PRIxPTR
-             " did not match the verified 1.21.80 profile",
-             kTickVtableSlot, tickTarget);
-        return false;
-    }
-
-    const uintptr_t getPositionTarget = pl::memory::resolveVtableFunction(
-        kLocalPlayerTypeName, kGetPositionVtableSlot, kModule);
-    if (getPositionTarget == 0 ||
-        !isExecutable(reinterpret_cast<const void *>(getPositionTarget)) ||
-        getPositionTarget != base + kGetPositionRva ||
-        !matchesEntry(getPositionTarget, kGetPositionEntry,
-                      sizeof(kGetPositionEntry))) {
-        LOGE("LocalPlayer::getPosition slot %zu at 0x%" PRIxPTR
-             " did not match the verified 1.21.80 profile",
-             kGetPositionVtableSlot, getPositionTarget);
-        return false;
-    }
-
-    const uintptr_t headRotationTarget = base + kHeadRotationRva;
-    if (!isExecutable(reinterpret_cast<const void *>(headRotationTarget)) ||
-        !matchesEntry(headRotationTarget, kHeadRotationEntry,
-                      sizeof(kHeadRotationEntry))) {
-        LOGE("Head rotation reader at RVA 0x%" PRIxPTR " did not match the "
-             "verified 1.21.80 profile",
-             kHeadRotationRva);
-        return false;
-    }
+    LOGI("DeathPoint profile %s selected", profile->name);
 
     bool expected = false;
     if (!g_installAttempted.compare_exchange_strong(expected, true,

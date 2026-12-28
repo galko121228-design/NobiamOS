@@ -74,7 +74,10 @@ public class MinecraftVersionCompatibilityTest {
         assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("1.21.79"));
         assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("1.21.80.100"));
         assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("1.21.132.3"));
-        assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("26.60.6"));
+        assertTrue(MinecraftVersionCompatibility.hasPotionHudProfile("1.26.60.4"));
+        assertTrue(MinecraftVersionCompatibility.hasPotionHudProfile("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("1.26.60.100"));
+        assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("1.26.52.3"));
         assertFalse(MinecraftVersionCompatibility.hasPotionHudProfile("unknown-build"));
 
         assertTrue(MinecraftVersionCompatibility.hasFullbrightProfile("1.21.80"));
@@ -111,6 +114,28 @@ public class MinecraftVersionCompatibilityTest {
         assertFalse(MinecraftVersionCompatibility.hasSnaplookProfile("1.21.79"));
         assertFalse(MinecraftVersionCompatibility.hasSnaplookProfile("1.26.53"));
         assertFalse(MinecraftVersionCompatibility.hasSnaplookProfile("unknown-build"));
+    }
+
+    @Test
+    public void deathPointProfileCovers12180And12660() {
+        assertTrue(MinecraftVersionCompatibility.hasDeathPointProfile("1.21.80"));
+        assertTrue(MinecraftVersionCompatibility.hasDeathPointProfile("1.21.80.25"));
+        assertTrue(MinecraftVersionCompatibility.hasDeathPointProfile("1.26.60.4"));
+        assertTrue(MinecraftVersionCompatibility.hasDeathPointProfile("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.hasDeathPointProfile("1.26.60.100"));
+        assertFalse(MinecraftVersionCompatibility.hasDeathPointProfile("1.26.52.3"));
+        assertFalse(MinecraftVersionCompatibility.hasDeathPointProfile("1.21.81"));
+        assertFalse(MinecraftVersionCompatibility.hasDeathPointProfile("unknown-build"));
+    }
+
+    @Test
+    public void profileFamilyPredicateCoversOnly12660() {
+        assertTrue(MinecraftVersionCompatibility.is12660ProfileVersion("1.26.60.4"));
+        assertTrue(MinecraftVersionCompatibility.is12660ProfileVersion("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.is12660ProfileVersion("26.61.0"));
+        assertFalse(MinecraftVersionCompatibility.is12660ProfileVersion("1.26.60.100"));
+        assertFalse(MinecraftVersionCompatibility.is12660ProfileVersion("1.21.80"));
+        assertFalse(MinecraftVersionCompatibility.is12660ProfileVersion("unknown-build"));
     }
 
     @Test
