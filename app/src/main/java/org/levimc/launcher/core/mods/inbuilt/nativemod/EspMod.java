@@ -1,4 +1,4 @@
-package org.levimc.launcher.core.mods.inbuilt.nativemod;
+﻿package org.levimc.launcher.core.mods.inbuilt.nativemod;
 
 import android.os.Handler;
 import android.os.Looper;
@@ -45,7 +45,7 @@ public final class EspMod {
     /** Installs the hook synchronously. Scans the game library: never call it on the UI thread. */
     public static boolean init() {
         if (!isSupportedVersion()) {
-            Log.w(TAG, "ESP is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "ESP is not verified for Minecraft "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }
@@ -66,7 +66,7 @@ public final class EspMod {
     public static boolean setEnabled(boolean enabled) {
         wanted = enabled;
         if (enabled && !isSupportedVersion()) {
-            Log.w(TAG, "ESP is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "ESP is not verified for Minecraft "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }

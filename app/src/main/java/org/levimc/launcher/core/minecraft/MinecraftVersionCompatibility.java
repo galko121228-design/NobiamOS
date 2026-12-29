@@ -237,17 +237,18 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
-     * ESP hooks HudNameTagRenderer::render (vtable slot 17 of "15NameTagRenderer",
-     * RVA 0x5e0c8f0) and reads the projected tag rectangle, the formatted name from
-     * renderer+0x10, the actor from ctx+0x10 and the armor through
-     * ActorEquipmentComponent::getItem (RVA 0xb0730c8). All addresses and entry
-     * bytes were verified against 1.21.80 only, so the native module must stay off
-     * everywhere else and fail closed instead of guessing.
+     * ESP reads the projected tag rectangle, the formatted name, the actor and the armor via
+     * ActorEquipmentComponent::getItem. On 1.21.80 it hooks HudNameTagRenderer::render (slot 17,
+     * name at renderer+0x10, getItem signature, plus the x-ray material-state hooks). On 1.26.60
+     * it hooks the renderer (name at renderer+0x28, no out-buffer argument) and the nametag
+     * background helper (RVA 0x99d2968, caller 0x9a289d4) and reads armor through RVA 0xfd9bda0;
+     * the x-ray hooks stay 1.21.80-only. Native verifies every entry byte and fails closed.
      */
     public static boolean hasEspProfile(String version) {
         int[] parts = parseNormalized(version);
         return parts != null && parts.length >= 3
-                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && parts[0] == 1 && ((parts[1] == 21 && parts[2] == 80)
+                || is12660ProfileVersion(version))
                 && (parts.length < 4 || parts[3] <= 99);
     }
 

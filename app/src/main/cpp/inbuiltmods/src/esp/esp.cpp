@@ -96,6 +96,35 @@ constexpr size_t kCtxActorOffset = 0x10;
 // Formatted player name, libc++ std::string (short: size at +0x10>>1, data at
 // +0x11; long: size at +0x18, data pointer at +0x20).
 constexpr size_t kNameOffset = 0x10;
+
+// ---- 1.26.60 overlay profile ----
+// HudNameTagRenderer::render (RVA 0x9a2861c) lost the out-buffer argument; the
+// rendered text lives in the libc++ string at renderer+0x28 and the tag quad is
+// passed to the shared nametag background helper (RVA 0x99d2968, called from
+// 0x9a289d0) in s0=left, s1=top, s2=right, s3=bottom with the actor in x1. We
+// hook both: render only tracks the current renderer (thread-local) and the
+// quad helper publishes remote players. Armor is read through the 1.26.60
+// armor accessor (RVA 0xfd9bda0, slots 0..3 = head/chest/legs/feet). The x-ray
+// material-state hooks are 1.21.80-only and stay disabled on 1.26.60.
+constexpr uintptr_t kRenderRva60 = 0x9a2861c;
+constexpr uintptr_t kQuadRendererRva60 = 0x99d2968;
+constexpr uintptr_t kQuadReturnRva60 = 0x9a289d4;
+constexpr uintptr_t kGetItemRva60 = 0xfd9bda0;
+constexpr size_t kNameOffset60 = 0x28;
+constexpr uint8_t kRenderEntry60[] = {
+    0xff, 0xc3, 0x05, 0xd1, 0xec, 0x73, 0x00, 0xfd, 0xeb, 0x2b, 0x0f, 0x6d,
+    0xe1, 0x23, 0x10, 0x6d, 0xfd, 0x7b, 0x11, 0xa9, 0xfc, 0x6f, 0x12, 0xa9,
+    0xfa, 0x67, 0x13, 0xa9, 0xf8, 0x5f, 0x14, 0xa9, 0xf6, 0x57, 0x15, 0xa9,
+    0xf4, 0x4f, 0x16, 0xa9, 0xfd, 0x43, 0x04, 0x91, 0x5a, 0xd0, 0x3b, 0xd5};
+constexpr uint8_t kQuadEntry60[] = {
+    0xff, 0x03, 0x02, 0xd1, 0xeb, 0x2b, 0x03, 0x6d, 0xe9, 0x23, 0x04, 0x6d,
+    0xfd, 0x7b, 0x05, 0xa9, 0xf5, 0x33, 0x00, 0xf9, 0xf4, 0x4f, 0x07, 0xa9,
+    0xfd, 0x43, 0x01, 0x91, 0x55, 0xd0, 0x3b, 0xd5};
+constexpr uint8_t kGetItemEntry60[] = {
+    0xfd, 0x7b, 0xbe, 0xa9, 0xf3, 0x0b, 0x00, 0xf9, 0xfd, 0x03, 0x00, 0x91,
+    0x00, 0x20, 0x00, 0x91, 0xf3, 0x03, 0x01, 0x2a, 0xf5, 0x94, 0x10, 0x94,
+    0x08, 0x00, 0x40, 0xf9, 0xe1, 0x03, 0x13, 0x2a, 0x02, 0x21, 0x40, 0xf9,
+    0xf3, 0x0b, 0x40, 0xf9, 0xfd, 0x7b, 0xc2, 0xa8, 0x40, 0x00, 0x1f, 0xd6};
 constexpr size_t kMaxNameBytes = 47;  // + NUL fits a 48-byte buffer
 
 // Remote players are exactly "6Player"; our own actor is "11LocalPlayer".
@@ -155,10 +184,36 @@ std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_installAttempted{false};
 
 using RenderFn = void (*)(void *, void *, void *, void *, void *, void *);
+using RenderFn60 = void (*)(void *, void *, void *, void *);
+using QuadFn = void (*)(void *, void *, void *, float, float, float, float);
 using GetItemFn = void *(*)(void *, int);
 
 RenderFn g_renderOrig = nullptr;
+RenderFn60 g_renderOrig60 = nullptr;
+QuadFn g_quadOrig = nullptr;
+std::atomic<uintptr_t> g_expectedQuadReturn{0};
+thread_local uintptr_t g_currentRendererSelf = 0;
 GetItemFn g_getItem = nullptr;
+
+uintptr_t moduleBase() {
+    struct Query {
+        uintptr_t base = 0;
+    } query;
+    dl_iterate_phdr(
+        [](dl_phdr_info *info, size_t, void *data) -> int {
+            auto *q = static_cast<Query *>(data);
+            const std::string_view path = info->dlpi_name != nullptr ? info->dlpi_name : "";
+            constexpr std::string_view kSuffix = "libminecraftpe.so";
+            if (path.size() >= kSuffix.size() &&
+                path.compare(path.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0) {
+                q->base = static_cast<uintptr_t>(info->dlpi_addr);
+                return 1;
+            }
+            return 0;
+        },
+        &query);
+    return query.base;
+}
 
 std::mutex g_snapshotMutex;  // writer: render thread, reader: UI thread
 EspEntry g_entries[kMaxEntries];
@@ -389,27 +444,27 @@ void bindStateDetour(void *ctx, void *state) {
     }
 }
 
-/** Copies the libc++ std::string at renderer+0x10 (the formatted name). */
-bool readName(uintptr_t renderer, char *out, uint32_t *outLen) {
+/** Copies the libc++ std::string at renderer+offset (the formatted name). */
+bool readNameAt(uintptr_t renderer, size_t offset, char *out, uint32_t *outLen) {
     uint8_t first = 0;
-    if (!readValue(renderer + kNameOffset, &first)) {
+    if (!readValue(renderer + offset, &first)) {
         return false;
     }
     const char *data = nullptr;
     size_t length = 0;
     if ((first & 1) != 0) {
         size_t longSize = 0;
-        if (!readValue(renderer + kNameOffset + 0x8, &longSize)) {
+        if (!readValue(renderer + offset + 0x8, &longSize)) {
             return false;
         }
         uintptr_t dataPtr = 0;
-        if (!readValue(renderer + kNameOffset + 0x10, &dataPtr) || dataPtr == 0) {
+        if (!readValue(renderer + offset + 0x10, &dataPtr) || dataPtr == 0) {
             return false;
         }
         data = reinterpret_cast<const char *>(dataPtr);
         length = longSize;
     } else {
-        data = reinterpret_cast<const char *>(renderer + kNameOffset + 1);
+        data = reinterpret_cast<const char *>(renderer + offset + 1);
         length = static_cast<size_t>(first >> 1);
     }
     if (data == nullptr || length == 0) {
@@ -420,6 +475,10 @@ bool readName(uintptr_t renderer, char *out, uint32_t *outLen) {
     out[length] = '\0';
     *outLen = static_cast<uint32_t>(length);
     return true;
+}
+
+bool readName(uintptr_t renderer, char *out, uint32_t *outLen) {
+    return readNameAt(renderer, kNameOffset, out, outLen);
 }
 
 /**
@@ -603,54 +662,129 @@ void renderDetour(void *self, void *ctx, void *screenCtx, void *renderData, void
     publish(actor, rect, name, hasName, nowMs());
 }
 
+// 1.26.60 HudNameTagRenderer::render (self, ctx, screenCtx, renderData): only
+// tracks the current renderer for readNameAt(+0x28) while the original runs.
+void renderDetour60(void *self, void *ctx, void *screenCtx, void *renderData) {
+    const uintptr_t previous = g_currentRendererSelf;
+    if (self != nullptr) {
+        g_currentRendererSelf = reinterpret_cast<uintptr_t>(self);
+    }
+    if (g_renderOrig60 != nullptr) {
+        g_renderOrig60(self, ctx, screenCtx, renderData);
+    }
+    g_currentRendererSelf = previous;
+}
+
+// 1.26.60 nametag background quad (s0=left, s1=top, s2=right, s3=bottom).
+void quadDetour(void *self, void *actorPtr, void *text, float left, float top, float right,
+                float bottom) {
+    if (g_quadOrig != nullptr) {
+        g_quadOrig(self, actorPtr, text, left, top, right, bottom);
+    }
+    if (!g_enabled.load(std::memory_order_relaxed) || actorPtr == nullptr) {
+        return;
+    }
+    const uintptr_t returnAddress =
+        reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    if (returnAddress != g_expectedQuadReturn.load(std::memory_order_relaxed)) {
+        return;  // some other nametag helper call site
+    }
+    const uintptr_t actor = reinterpret_cast<uintptr_t>(actorPtr);
+    if (!isRemotePlayer(actor)) {
+        return;
+    }
+    const float rect[4] = {left, right, top, bottom};
+    constexpr float kMaxCoord = 16384.0f;
+    if (!std::isfinite(rect[0]) || !std::isfinite(rect[1]) || !std::isfinite(rect[2]) ||
+        !std::isfinite(rect[3]) || rect[1] <= rect[0] || rect[3] <= rect[2] ||
+        rect[0] < -kMaxCoord || rect[1] > kMaxCoord || rect[2] < -kMaxCoord ||
+        rect[3] > kMaxCoord) {
+        return;  // never publish a garbage quad
+    }
+    char name[kNameStride] = {};
+    uint32_t nameLen = 0;
+    const uintptr_t renderer = g_currentRendererSelf;
+    const bool hasName =
+        renderer != 0 && readNameAt(renderer, kNameOffset60, name, &nameLen);
+    publish(actor, rect, name, hasName, nowMs());
+}
+
 bool installHook() {
     const uintptr_t render = pl::memory::resolveVtableFunction(
         kRendererTypeName, kRenderVtableSlot, kModule);
-    if (render == 0 || !isExecutable(reinterpret_cast<const void *>(render)) ||
-        !matchesEntry(render, kRenderEntry, sizeof(kRenderEntry)) ||
-        !matchesEntry(render + kRenderBodyPatternOffset, kRenderBodyPattern,
-                      sizeof(kRenderBodyPattern))) {
-        LOGE("HudNameTagRenderer::render was not found or did not match the 1.21.80 "
+    const bool profile12180 =
+        render != 0 && isExecutable(reinterpret_cast<const void *>(render)) &&
+        matchesEntry(render, kRenderEntry, sizeof(kRenderEntry)) &&
+        matchesEntry(render + kRenderBodyPatternOffset, kRenderBodyPattern,
+                     sizeof(kRenderBodyPattern));
+    const uintptr_t base = moduleBase();
+    const bool profile12660 =
+        base != 0 && render == base + kRenderRva60 &&
+        matchesEntry(render, kRenderEntry60, sizeof(kRenderEntry60));
+    if (!profile12180 && !profile12660) {
+        LOGE("HudNameTagRenderer::render was not found or did not match a known "
              "profile (slot %zu at 0x%" PRIxPTR ")",
              kRenderVtableSlot, render);
         return false;
     }
 
-    ensureGlossInitialized();
-    const std::array<std::string, 1> signatures{std::string(kGetItemSignature)};
-    const auto found = pl::memory::resolveSignatures(
-        std::span<const std::string>(signatures), kModule);
     uintptr_t getItem = 0;
-    if (!found.empty()) {
-        getItem = found.begin()->second;
-    }
-    if (getItem == 0 || !isExecutable(reinterpret_cast<const void *>(getItem)) ||
-        !matchesEntry(getItem, kGetItemEntry, sizeof(kGetItemEntry))) {
-        LOGE("ActorEquipmentComponent::getItem was not found or did not match "
-             "(0x%" PRIxPTR ")",
-             getItem);
-        return false;
+    if (profile12180) {
+        ensureGlossInitialized();
+        const std::array<std::string, 1> signatures{std::string(kGetItemSignature)};
+        const auto found = pl::memory::resolveSignatures(
+            std::span<const std::string>(signatures), kModule);
+        if (!found.empty()) {
+            getItem = found.begin()->second;
+        }
+        if (getItem == 0 || !isExecutable(reinterpret_cast<const void *>(getItem)) ||
+            !matchesEntry(getItem, kGetItemEntry, sizeof(kGetItemEntry))) {
+            LOGE("ActorEquipmentComponent::getItem was not found or did not match "
+                 "(0x%" PRIxPTR ")",
+                 getItem);
+            return false;
+        }
+    } else {
+        getItem = base + kGetItemRva60;
+        if (!isExecutable(reinterpret_cast<const void *>(getItem)) ||
+            !matchesEntry(getItem, kGetItemEntry60, sizeof(kGetItemEntry60))) {
+            LOGE("1.26.60 armor accessor did not match at 0x%" PRIxPTR, getItem);
+            return false;
+        }
     }
 
-    // ESP v2 (x-ray): slot 6 of MobRenderer is ActorRenderer::render; the
-    // material state setter lives at a fixed RVA from the same module base.
-    const uintptr_t slot6 = pl::memory::resolveVtableFunction(
-        kMobRendererTypeName, kSlot6VtableSlot, kModule);
-    if (slot6 == 0 || !isExecutable(reinterpret_cast<const void *>(slot6)) ||
-        !matchesEntry(slot6, kSlot6Entry, sizeof(kSlot6Entry))) {
-        LOGE("ActorRenderer::render (MobRenderer slot %zu) was not found or did not "
-             "match (0x%" PRIxPTR ")",
-             kSlot6VtableSlot, slot6);
-        return false;
-    }
-    const uintptr_t moduleBase = slot6 - kSlot6Rva;
-    const uintptr_t bindState = moduleBase + kBindStateRva;
-    if (!isExecutable(reinterpret_cast<const void *>(bindState)) ||
-        !matchesEntry(bindState, kBindStateEntry, sizeof(kBindStateEntry))) {
-        LOGE("Material state setter at RVA 0x%" PRIxPTR " did not match the 1.21.80 "
-             "profile (base 0x%" PRIxPTR ", target 0x%" PRIxPTR ")",
-             kBindStateRva, moduleBase, bindState);
-        return false;
+    // ESP v2 (x-ray) is 1.21.80-only; on 1.26.60 the overlay ESP works alone.
+    uintptr_t slot6 = 0;
+    uintptr_t bindState = 0;
+    uintptr_t quad = 0;
+    if (profile12180) {
+        // ESP v2 (x-ray): slot 6 of MobRenderer is ActorRenderer::render; the
+        // material state setter lives at a fixed RVA from the same module base.
+        slot6 = pl::memory::resolveVtableFunction(
+            kMobRendererTypeName, kSlot6VtableSlot, kModule);
+        if (slot6 == 0 || !isExecutable(reinterpret_cast<const void *>(slot6)) ||
+            !matchesEntry(slot6, kSlot6Entry, sizeof(kSlot6Entry))) {
+            LOGE("ActorRenderer::render (MobRenderer slot %zu) was not found or did not "
+                 "match (0x%" PRIxPTR ")",
+                 kSlot6VtableSlot, slot6);
+            return false;
+        }
+        const uintptr_t moduleBase = slot6 - kSlot6Rva;
+        bindState = moduleBase + kBindStateRva;
+        if (!isExecutable(reinterpret_cast<const void *>(bindState)) ||
+            !matchesEntry(bindState, kBindStateEntry, sizeof(kBindStateEntry))) {
+            LOGE("Material state setter at RVA 0x%" PRIxPTR " did not match the 1.21.80 "
+                 "profile (base 0x%" PRIxPTR ", target 0x%" PRIxPTR ")",
+                 kBindStateRva, moduleBase, bindState);
+            return false;
+        }
+    } else {
+        quad = base + kQuadRendererRva60;
+        if (!isExecutable(reinterpret_cast<const void *>(quad)) ||
+            !matchesEntry(quad, kQuadEntry60, sizeof(kQuadEntry60))) {
+            LOGE("1.26.60 nametag background helper did not match at 0x%" PRIxPTR, quad);
+            return false;
+        }
     }
 
     // Resolution failures above are retryable (the game library may simply not
@@ -664,14 +798,38 @@ bool installHook() {
     }
 
     g_getItem = reinterpret_cast<GetItemFn>(getItem);
-    if (pl::memory::hook(reinterpret_cast<void *>(render),
-                         reinterpret_cast<void *>(renderDetour),
-                         reinterpret_cast<void **>(&g_renderOrig),
-                         pl::memory::HookPriority::High) != 0 ||
-        g_renderOrig == nullptr) {
-        LOGE("Failed to install HudNameTagRenderer::render hook at 0x%" PRIxPTR, render);
-        g_getItem = nullptr;
-        return false;
+    if (profile12180) {
+        if (pl::memory::hook(reinterpret_cast<void *>(render),
+                             reinterpret_cast<void *>(renderDetour),
+                             reinterpret_cast<void **>(&g_renderOrig),
+                             pl::memory::HookPriority::High) != 0 ||
+            g_renderOrig == nullptr) {
+            LOGE("Failed to install HudNameTagRenderer::render hook at 0x%" PRIxPTR, render);
+            g_getItem = nullptr;
+            return false;
+        }
+    } else {
+        g_expectedQuadReturn.store(base + kQuadReturnRva60, std::memory_order_relaxed);
+        if (pl::memory::hook(reinterpret_cast<void *>(render),
+                             reinterpret_cast<void *>(renderDetour60),
+                             reinterpret_cast<void **>(&g_renderOrig60),
+                             pl::memory::HookPriority::High) != 0 ||
+            g_renderOrig60 == nullptr ||
+            pl::memory::hook(reinterpret_cast<void *>(quad),
+                             reinterpret_cast<void *>(quadDetour),
+                             reinterpret_cast<void **>(&g_quadOrig),
+                             pl::memory::HookPriority::High) != 0 ||
+            g_quadOrig == nullptr) {
+            LOGE("Failed to install 1.26.60 ESP hooks (render 0x%" PRIxPTR
+                 ", quad 0x%" PRIxPTR ")",
+                 render, quad);
+            g_getItem = nullptr;
+            return false;
+        }
+        LOGI("ESP ready (1.26.60 overlay profile: render 0x%" PRIxPTR
+             ", quad 0x%" PRIxPTR ", getItem 0x%" PRIxPTR "); x-ray disabled",
+             render, quad, getItem);
+        return true;
     }
 
     const bool slot6Hooked =
