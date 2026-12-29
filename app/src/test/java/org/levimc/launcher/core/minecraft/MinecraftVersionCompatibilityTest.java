@@ -175,6 +175,18 @@ public class MinecraftVersionCompatibilityTest {
     }
 
     @Test
+    public void autoClickerProfileCovers12180And12660() {
+        assertTrue(MinecraftVersionCompatibility.hasAutoClickerProfile("1.21.80"));
+        assertTrue(MinecraftVersionCompatibility.hasAutoClickerProfile("1.21.80.25"));
+        assertTrue(MinecraftVersionCompatibility.hasAutoClickerProfile("1.26.60.4"));
+        assertTrue(MinecraftVersionCompatibility.hasAutoClickerProfile("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.hasAutoClickerProfile("1.26.60.100"));
+        assertFalse(MinecraftVersionCompatibility.hasAutoClickerProfile("1.26.52.3"));
+        assertFalse(MinecraftVersionCompatibility.hasAutoClickerProfile("1.21.81"));
+        assertFalse(MinecraftVersionCompatibility.hasAutoClickerProfile("unknown-build"));
+    }
+
+    @Test
     public void chunkBordersProfileCovers12180And12660() {
         assertTrue(MinecraftVersionCompatibility.hasChunkBordersProfile("1.21.80"));
         assertTrue(MinecraftVersionCompatibility.hasChunkBordersProfile("1.21.80.25"));

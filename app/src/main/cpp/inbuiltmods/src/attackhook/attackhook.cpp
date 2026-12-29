@@ -74,12 +74,17 @@ constexpr uint8_t kTouchAttackActionEntry[] = {
     0xe8, 0x16, 0x40, 0xf9, 0xf5, 0x03, 0x02, 0xaa,
 };
 
-// 1.26.60: LocalPlayer primary vtable slot 112 is LocalPlayerSwing at RVA
-// 0xaf60d78 (BedrockTools LocalPlayerSwing). Its signature gained two int
-// arguments (x1, x2) which must be forwarded unchanged. The touch attack action
-// handler has not been located on 1.26.60; when no swing happens (possible air
-// taps) nothing is counted, never guessed from input.
+// 1.26.60: LocalPlayer primary vtable slot 110 (slot 112 on 1.21.80 - the
+// LocalPlayer vtable gained two extra entries before swing in 1.26.60) is
+// LocalPlayerSwing at RVA 0xaf60d78 (BedrockTools LocalPlayerSwing). Its
+// signature gained two int arguments (x1, x2) which must be forwarded
+// unchanged. The shared touch attack action handler is at RVA 0x9b6db54 (the
+// button.destroy_or_attack lambda at RVA 0x9b6bbd4 calls it through the BL at
+// RVA 0x9b6bc68) and keeps the same (client, &actionId, source, context)
+// signature as 1.21.80.
+constexpr size_t kLocalPlayerSwingVtableSlot60 = 110;
 constexpr uintptr_t kLocalPlayerSwingRva60 = 0xaf60d78;
+constexpr uintptr_t kTouchAttackActionRva60 = 0x9b6db54;
 constexpr uint8_t kLocalPlayerSwingEntry60[] = {
     0xff, 0xc3, 0x02, 0xd1, 0xfd, 0x7b, 0x07, 0xa9,
     0xf7, 0x43, 0x00, 0xf9, 0xf6, 0x57, 0x09, 0xa9,
@@ -87,6 +92,14 @@ constexpr uint8_t kLocalPlayerSwingEntry60[] = {
     0x57, 0xd0, 0x3b, 0xd5, 0xf5, 0x03, 0x02, 0x2a,
     0xf6, 0x03, 0x01, 0x2a, 0xe8, 0x16, 0x40, 0xf9,
     0xf4, 0x03, 0x00, 0xaa, 0xa8, 0x83, 0x1f, 0xf8,
+};
+constexpr uint8_t kTouchAttackActionEntry60[] = {
+    0xff, 0x03, 0x06, 0xd1, 0xfd, 0x7b, 0x12, 0xa9,
+    0xfc, 0x6f, 0x13, 0xa9, 0xfa, 0x67, 0x14, 0xa9,
+    0xf8, 0x5f, 0x15, 0xa9, 0xf6, 0x57, 0x16, 0xa9,
+    0xf4, 0x4f, 0x17, 0xa9, 0xfd, 0x83, 0x04, 0x91,
+    0x5b, 0xd0, 0x3b, 0xd5, 0xf8, 0x03, 0x03, 0xaa,
+    0xf5, 0x03, 0x02, 0xaa, 0x68, 0x17, 0x40, 0xf9,
 };
 
 using LocalPlayerSwingFn = void (*)(void *);
@@ -206,27 +219,49 @@ bool ensureLocalPlayerSwingHook() {
     return false;
   }
 
-  const uintptr_t target = pl::memory::resolveVtableFunction(
+  uintptr_t target = pl::memory::resolveVtableFunction(
       kLocalPlayerTypeName, kLocalPlayerSwingVtableSlot, "libminecraftpe.so");
+  const bool profile12180 =
+      target != 0 && isExecutable(reinterpret_cast<const void *>(target)) &&
+      matchesEntry(target, kLocalPlayerSwingEntry,
+                   sizeof(kLocalPlayerSwingEntry));
+  if (!profile12180) {
+    // 1.26.60: LocalPlayerSwing moved to vtable slot 110 (the vtable gained
+    // two entries ahead of it).
+    target = pl::memory::resolveVtableFunction(
+        kLocalPlayerTypeName, kLocalPlayerSwingVtableSlot60,
+        "libminecraftpe.so");
+  }
   if (target == 0 || !isExecutable(reinterpret_cast<const void *>(target))) {
     LOGE("Failed to resolve LocalPlayer::swing: 0x%" PRIxPTR, target);
     return false;
   }
-  const bool profile12180 =
-      matchesEntry(target, kLocalPlayerSwingEntry,
-                   sizeof(kLocalPlayerSwingEntry));
   const uintptr_t base = moduleBase();
   const bool profile12660 =
-      base != 0 && target == base + kLocalPlayerSwingRva60 &&
+      !profile12180 && base != 0 && target == base + kLocalPlayerSwingRva60 &&
       matchesEntry(target, kLocalPlayerSwingEntry60,
                    sizeof(kLocalPlayerSwingEntry60));
   if (!profile12180 && !profile12660) {
-    LOGE("LocalPlayer slot %zu at 0x%" PRIxPTR
+    LOGE("LocalPlayer::swing at 0x%" PRIxPTR
          " did not match a verified profile",
-         kLocalPlayerSwingVtableSlot, target);
+         target);
     return false;
   }
   if (profile12660) {
+    // The touch attack action handler is located relative to the verified
+    // swing address and must match its own verified 1.26.60 prefix (its
+    // 48-byte prefix is unique in libminecraftpe.so).
+    const uintptr_t actionTarget60 =
+        target - kLocalPlayerSwingRva60 + kTouchAttackActionRva60;
+    if (target < kLocalPlayerSwingRva60 || actionTarget60 == 0 ||
+        !isExecutable(reinterpret_cast<const void *>(actionTarget60)) ||
+        !matchesEntry(actionTarget60, kTouchAttackActionEntry60,
+                      sizeof(kTouchAttackActionEntry60))) {
+      LOGE("Touch attack action handler at 0x%" PRIxPTR
+           " did not match the verified 1.26.60 profile",
+           actionTarget60);
+      return false;
+    }
     bool expected = false;
     if (!g_installAttempted.compare_exchange_strong(
             expected, true, std::memory_order_acq_rel)) {
@@ -240,6 +275,20 @@ bool ensureLocalPlayerSwingHook() {
       LOGE("Failed to install 1.26.60 LocalPlayer::swing hook at 0x%" PRIxPTR,
            target);
       return false;
+    }
+    if (pl::memory::hook(reinterpret_cast<void *>(actionTarget60),
+                         reinterpret_cast<void *>(touchAttackActionHook),
+                         reinterpret_cast<void **>(&g_touchAttackActionOrig)) != 0 ||
+        g_touchAttackActionOrig == nullptr) {
+      // Target/block swings are still counted by the swing hook; air taps stay
+      // uncounted rather than being guessed from touch input.
+      LOGE("Failed to install 1.26.60 touch attack action hook at 0x%" PRIxPTR,
+           actionTarget60);
+    } else {
+      g_actionHookReady.store(true, std::memory_order_release);
+      LOGI("Successfully hooked 1.26.60 touch attack action handler at 0x%"
+           PRIxPTR,
+           actionTarget60);
     }
     g_initialized.store(true, std::memory_order_release);
     LOGI("Successfully hooked LocalPlayerSwing (1.26.60) at 0x%" PRIxPTR,

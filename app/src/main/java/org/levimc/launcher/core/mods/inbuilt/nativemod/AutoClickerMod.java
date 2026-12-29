@@ -9,7 +9,7 @@ import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Auto Clicker for the verified 1.21.80 profile - Java bridge.
+ * Auto Clicker for the verified 1.21.80 / 1.26.60 profiles - Java bridge.
  *
  * The native side owns the whole click engine: a chain hook on
  * LocalPlayer::tick schedules the clicks on the game thread (a random CPS from

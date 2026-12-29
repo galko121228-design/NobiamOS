@@ -393,11 +393,13 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
-     * The attack CPS counter polls a native counter incremented by a hook on
-     * {@code LocalPlayer::swing} (primary vtable slot 112). 1.21.80: RVA 0x6543f10 plus the
-     * touch attack action handler at 0x5efd0b4. 1.26.60: LocalPlayerSwing RVA 0xaf60d78
-     * (three-argument signature, forwarded unchanged; no action handler hook yet). Native
-     * verifies the 48-byte entry bytes and fails closed everywhere else.
+     * The attack CPS counter polls a native counter incremented by hooks on
+     * {@code LocalPlayer::swing} (primary vtable slot 112 on 1.21.80, slot 110 on
+     * 1.26.60) and the shared touch attack action handler that counts air taps.
+     * 1.21.80: swing RVA 0x6543f10, action handler 0x5efd0b4. 1.26.60: swing RVA
+     * 0xaf60d78 (three-argument signature, forwarded unchanged), action handler
+     * 0x9b6db54. Native verifies the entry bytes of both hooks and fails closed
+     * everywhere else.
      */
     public static boolean hasAttackCpsProfile(String version) {
         int[] parts = parseNormalized(version);
@@ -412,17 +414,22 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
-     * Auto Clicker captures the ClientInstance through a byte-verified inline hook on
-     * {@code ClientInstance::getLocalPlayer} (vtable slot 0x108, RVA 0x5f0f440) and runs the
-     * attack-button press routine (RVA 0x5efa140) on the Android main thread, which is the
-     * thread the game itself dispatches attack input on. The vtable slot, the entry prefixes
-     * of the hooked/called functions and the shared action handler were verified against
-     * 1.21.80 only, so the native module refuses to install elsewhere (fail closed).
+     * Auto Clicker schedules synthetic attacks on the game thread from a hook on
+     * {@code LocalPlayer::tick} (primary vtable slot 25 on both builds) and drives
+     * them through the shared touch attack action handler.
+     * 1.21.80: ClientInstance::getLocalPlayer vtable slot 0x108 / RVA 0x5f0f440,
+     * action handler 0x5efd0b4 (verified BL at 0x5efa20c).
+     * 1.26.60: getLocalPlayer slot 0xf8 / RVA 0x9b7f610, tick RVA 0xaf5e460,
+     * action handler 0x9b6db54 (verified BL at 0x9b6bc68 in the
+     * button.destroy_or_attack lambda). Native verifies the vtable slots, entry
+     * prefixes and BL bytes and fails closed everywhere else, so other builds
+     * keep the module off.
      */
     public static boolean hasAutoClickerProfile(String version) {
         int[] parts = parseNormalized(version);
         return parts != null && parts.length >= 3
-                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && parts[0] == 1 && ((parts[1] == 21 && parts[2] == 80)
+                || is12660ProfileVersion(version))
                 && (parts.length < 4 || parts[3] <= 99);
     }
 
