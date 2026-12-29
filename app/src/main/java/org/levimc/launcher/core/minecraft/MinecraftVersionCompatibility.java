@@ -166,7 +166,8 @@ public final class MinecraftVersionCompatibility {
         int[] parts = parseNormalized(version);
         return parts != null && parts.length >= 3
                 && parts[0] == 1 && (parts[1] == 21 && parts[2] == 80
-                || is12660ProfileVersion(version));
+                || is12660ProfileVersion(version))
+                && (parts.length < 4 || parts[3] <= 99);
     }
 
     public static boolean hasPotionHudProfile() {
