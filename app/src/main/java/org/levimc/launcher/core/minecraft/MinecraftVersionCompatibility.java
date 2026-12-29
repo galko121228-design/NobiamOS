@@ -312,17 +312,24 @@ public final class MinecraftVersionCompatibility {
     /**
      * Chunk Borders hooks the in-game screen world pass helper (RVA 0x747c2f0)
      * and draws through the tessellator helpers (RVA 0x62b6790 / 0x62b82a4 /
-     * 0x62b6828 / 0x62b6d34 / 0x62b6e70 / 0x74131ac). All entry prefixes, the
-     * image base anchor (LocalPlayer::handleActorEvent, RVA 0x654a460) and the
-     * LevelRendererPlayer / ScreenContext offsets were verified against 1.21.80
-     * only, so the native module must stay off everywhere else and fail closed
-     * instead of guessing.
+     * 0x62b6828 / 0x62b6d34 / 0x62b6e70 / 0x74131ac) on 1.21.80, or
+     * LevelRendererPlayer::renderLevel (RVA 0xb7b2b50) with the tessellator
+     * helpers at RVA 0xac2a360 / 0xac2c6c8 / 0xac2a408 / 0xac2a9bc /
+     * 0xac2ac58 / 0xb769d24 on 1.26.60. All entry prefixes and the
+     * LevelRendererPlayer / ScreenContext offsets were verified against those
+     * two builds only, so the native module must stay off everywhere else and
+     * fail closed instead of guessing.
      */
     public static boolean hasChunkBordersProfile(String version) {
         int[] parts = parseNormalized(version);
-        return parts != null && parts.length >= 3
-                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
-                && (parts.length < 4 || parts[3] <= 99);
+        if (parts == null || parts.length < 3) {
+            return false;
+        }
+        if (parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && (parts.length < 4 || parts[3] <= 99)) {
+            return true;
+        }
+        return is12660ProfileVersion(version);
     }
 
     public static boolean hasChunkBordersProfile() {

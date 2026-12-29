@@ -13,7 +13,9 @@ import org.levimc.launcher.core.mods.inbuilt.manager.InbuiltModManager;
  * server changes.
  *
  * The native side (chunkborders.cpp) hooks the in-game screen world pass
- * helper (RVA 0x747c2f0, verified on Minecraft 1.21.80 only), appends line
+ * helper (RVA 0x747c2f0, verified on Minecraft 1.21.80) or
+ * LevelRendererPlayer::renderLevel (RVA 0xb7b2b50, verified on Minecraft
+ * 1.26.60), appends line
  * geometry to the game's tessellator and flushes it through the vanilla
  * selection box material before the original helper runs. All parameters are
  * persisted in {@link InbuiltModManager} and pushed into native atomics; the
@@ -49,7 +51,7 @@ public final class ChunkBordersMod {
     /** Installs the hook synchronously. Never call it on the UI thread. */
     public static boolean init() {
         if (!isSupportedVersion()) {
-            Log.w(TAG, "Chunk Borders is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "Chunk Borders is only verified for Minecraft 1.21.80/1.26.60, current is "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }
@@ -74,7 +76,7 @@ public final class ChunkBordersMod {
     public static boolean setEnabled(boolean enabled) {
         wanted = enabled;
         if (enabled && !isSupportedVersion()) {
-            Log.w(TAG, "Chunk Borders is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "Chunk Borders is only verified for Minecraft 1.21.80/1.26.60, current is "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }
