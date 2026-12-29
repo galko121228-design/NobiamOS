@@ -6,7 +6,15 @@
 // restore the exact original bytes afterwards, so nothing about the player,
 // the world or what is sent to the server changes.
 //
-// Verified 1.21.80 profile (fail closed on any other build):
+// Verified profiles (fail closed on any other build):
+//
+// 1.26.60 profile (Android 1.26.60.4; see the *60 constants/detours below):
+//   renderFirstPerson RVA 0xb812b4c (4 args), hand renderer RVA 0xb80f504
+//   (float partial-tick in s0), item renderer RVA 0xb809bf8 (8 args). Same
+//   top-matrix approach; the 1.26.60 matrix-stack accessors 0xae04bb0 /
+//   0x11a191b8 confirm the unchanged stack layout.
+//
+// 1.21.80 profile:
 //
 //   * LocalPlayer primary vtable slot 70 (0x230/8) -> handleActorEvent
 //     (RVA 0x654a460, 48-byte pristine prologue) is used only as the image
@@ -50,6 +58,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 
 #include "pl/memory/Hook.hpp"
 #include "pl/memory/Vtable.hpp"
@@ -69,6 +78,18 @@ constexpr uintptr_t kActorEventRva = 0x654a460;
 constexpr uintptr_t kRenderFirstPersonRva = 0x743ae88;
 constexpr uintptr_t kRenderHandRva = 0x7438bb4;
 constexpr uintptr_t kRenderItemRva = 0x743bc74;
+
+// 1.26.60 profile (Android 1.26.60.4). ItemInHandRenderer::renderFirstPerson
+// (RVA 0xb812b4c, 4 arguments), first-person hand renderer (0xb80f504, extra
+// float partial-tick argument in s0) and first-person item renderer
+// (0xb809bf8, 8 arguments). The matrix stack layout is unchanged on 1.26.60:
+// verified through the game's own matrix-stack accessors 0xae04bb0
+// (ldr x8,[rc,#0x28]; ldr x8,[x8,#0x18]; add x0,x8,#0x48) and 0x11a191b8
+// (blocks+0x08, start+0x20, size+0x28, 64-byte blocks). The three 64-byte
+// entry prefixes are checked byte-for-byte before any hook is installed.
+constexpr uintptr_t kRenderFirstPersonRva60 = 0xb812b4c;
+constexpr uintptr_t kRenderHandRva60 = 0xb80f504;
+constexpr uintptr_t kRenderItemRva60 = 0xb809bf8;
 
 // LocalPlayer::handleActorEvent 0x654a460 (image-base anchor, same 48 bytes
 // verified by AutoTotem/DeathPoint).
@@ -117,6 +138,40 @@ constexpr uint8_t kRenderItemEntry[] = {
     0xe1, 0x03, 0x02, 0xaa, 0xf4, 0x03, 0x03, 0x2a,
 };
 
+// 1.26.60 entries (64 bytes each, verified against Android 1.26.60.4).
+constexpr uint8_t kRenderFirstPersonEntry60[] = {
+    0xff, 0xc3, 0x07, 0xd1, 0xef, 0x3b, 0x15, 0x6d,
+    0xed, 0x33, 0x16, 0x6d, 0xeb, 0x2b, 0x17, 0x6d,
+    0xe9, 0x23, 0x18, 0x6d, 0xfd, 0x7b, 0x19, 0xa9,
+    0xfc, 0x6f, 0x1a, 0xa9, 0xfa, 0x67, 0x1b, 0xa9,
+    0xf8, 0x5f, 0x1c, 0xa9, 0xf6, 0x57, 0x1d, 0xa9,
+    0xf4, 0x4f, 0x1e, 0xa9, 0xfd, 0x43, 0x06, 0x91,
+    0x5c, 0xd0, 0x3b, 0xd5, 0xf4, 0x03, 0x00, 0xaa,
+    0xfa, 0x03, 0x03, 0x2a, 0x88, 0x17, 0x40, 0xf9,
+};
+
+constexpr uint8_t kRenderHandEntry60[] = {
+    0xff, 0xc3, 0x05, 0xd1, 0xee, 0x73, 0x00, 0xfd,
+    0xed, 0xb3, 0x0e, 0x6d, 0xeb, 0xab, 0x0f, 0x6d,
+    0xe9, 0xa3, 0x10, 0x6d, 0xfd, 0xfb, 0x11, 0xa9,
+    0xfc, 0x97, 0x00, 0xf9, 0xfa, 0x67, 0x13, 0xa9,
+    0xf8, 0x5f, 0x14, 0xa9, 0xf6, 0x57, 0x15, 0xa9,
+    0xf4, 0x4f, 0x16, 0xa9, 0xfd, 0x63, 0x04, 0x91,
+    0x59, 0xd0, 0x3b, 0xd5, 0x08, 0x40, 0x20, 0x1e,
+    0x37, 0x00, 0x80, 0x52, 0x28, 0x17, 0x40, 0xf9,
+};
+
+constexpr uint8_t kRenderItemEntry60[] = {
+    0xef, 0x3b, 0xb6, 0x6d, 0xed, 0x33, 0x01, 0x6d,
+    0xeb, 0x2b, 0x02, 0x6d, 0xe9, 0x23, 0x03, 0x6d,
+    0xfd, 0x7b, 0x04, 0xa9, 0xfc, 0x6f, 0x05, 0xa9,
+    0xfa, 0x67, 0x06, 0xa9, 0xf8, 0x5f, 0x07, 0xa9,
+    0xf6, 0x57, 0x08, 0xa9, 0xf4, 0x4f, 0x09, 0xa9,
+    0xfd, 0x03, 0x01, 0x91, 0xff, 0x83, 0x17, 0xd1,
+    0x48, 0xd0, 0x3b, 0xd5, 0xf7, 0x03, 0x00, 0xaa,
+    0xe0, 0x03, 0x03, 0xaa, 0xe8, 0x2f, 0x00, 0xf9,
+};
+
 // Render context -> matrix stack offsets.
 constexpr uintptr_t kCtxMatrixStackWrapper = 0x28;
 constexpr uintptr_t kWrapperMatrixStack = 0x18;
@@ -135,6 +190,13 @@ using RenderFirstPersonFn = void (*)(void *self, void *renderContext, int itemFl
 using RenderHandFn = void (*)(void *self, void *renderContext, void *player, int flag);
 using RenderItemFn = void (*)(void *self, void *renderContext, void *player, int itemFlags);
 
+using RenderFirstPersonFn60 = void (*)(void *self, void *renderContext, void *arg2,
+                                       int itemFlags);
+using RenderHandFn60 = void (*)(void *self, void *renderContext, void *player, int flag,
+                                float partialTick);
+using RenderItemFn60 = void (*)(void *self, void *renderContext, void *player, void *obj,
+                                int a4, int a5, int a6, int a7);
+
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_installAttempted{false};
 std::atomic<bool> g_enabled{false};
@@ -152,6 +214,29 @@ std::atomic<float> g_itemScale{1.0f};
 RenderFirstPersonFn g_renderFirstPersonOrig = nullptr;
 RenderHandFn g_renderHandOrig = nullptr;
 RenderItemFn g_renderItemOrig = nullptr;
+RenderFirstPersonFn60 g_renderFirstPersonOrig60 = nullptr;
+RenderHandFn60 g_renderHandOrig60 = nullptr;
+RenderItemFn60 g_renderItemOrig60 = nullptr;
+
+uintptr_t moduleBase() {
+    struct Query {
+        uintptr_t base = 0;
+    } query;
+    dl_iterate_phdr(
+        [](dl_phdr_info *info, size_t, void *data) -> int {
+            auto *q = static_cast<Query *>(data);
+            const std::string_view path = info->dlpi_name != nullptr ? info->dlpi_name : "";
+            constexpr std::string_view kSuffix = "libminecraftpe.so";
+            if (path.size() >= kSuffix.size() &&
+                path.compare(path.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0) {
+                q->base = static_cast<uintptr_t>(info->dlpi_addr);
+                return 1;
+            }
+            return 0;
+        },
+        &query);
+    return query.base;
+}
 
 bool isExecutable(const void *pointer) {
     struct Query {
@@ -440,7 +525,116 @@ void renderItemDetour(void *self, void *renderContext, void *player, int itemFla
     g_renderItemOrig(self, renderContext, player, itemFlags);
 }
 
-bool installHooks(bool verifyV1_21_80Profile) {
+void renderFirstPersonDetour60(void *self, void *renderContext, void *arg2, int itemFlags) {
+    if (!g_enabled.load(std::memory_order_acquire) ||
+        g_renderFirstPersonOrig60 == nullptr) {
+        if (g_renderFirstPersonOrig60 != nullptr) {
+            g_renderFirstPersonOrig60(self, renderContext, arg2, itemFlags);
+        }
+        return;
+    }
+
+    float *matrix = getTopMatrix(renderContext);
+    if (matrix == nullptr) {
+        g_renderFirstPersonOrig60(self, renderContext, arg2, itemFlags);
+        return;
+    }
+
+    MatrixGuard guard(matrix);
+    if (guard.active) {
+        applyFirstPersonTransform(matrix);
+    }
+    g_renderFirstPersonOrig60(self, renderContext, arg2, itemFlags);
+}
+
+void renderHandDetour60(void *self, void *renderContext, void *player, int flag,
+                        float partialTick) {
+    if (g_renderHandOrig60 == nullptr) return;
+    const float scale = g_handScale.load(std::memory_order_relaxed);
+    if (!g_enabled.load(std::memory_order_acquire) || scale == 1.0f) {
+        g_renderHandOrig60(self, renderContext, player, flag, partialTick);
+        return;
+    }
+
+    float *matrix = getTopMatrix(renderContext);
+    if (matrix == nullptr) {
+        g_renderHandOrig60(self, renderContext, player, flag, partialTick);
+        return;
+    }
+
+    MatrixGuard guard(matrix);
+    if (guard.active) {
+        applyScale(matrix, scale);
+    }
+    g_renderHandOrig60(self, renderContext, player, flag, partialTick);
+}
+
+void renderItemDetour60(void *self, void *renderContext, void *player, void *obj, int a4,
+                        int a5, int a6, int a7) {
+    if (g_renderItemOrig60 == nullptr) return;
+    const float scale = g_itemScale.load(std::memory_order_relaxed);
+    if (!g_enabled.load(std::memory_order_acquire) || scale == 1.0f) {
+        g_renderItemOrig60(self, renderContext, player, obj, a4, a5, a6, a7);
+        return;
+    }
+
+    float *matrix = getTopMatrix(renderContext);
+    if (matrix == nullptr) {
+        g_renderItemOrig60(self, renderContext, player, obj, a4, a5, a6, a7);
+        return;
+    }
+
+    MatrixGuard guard(matrix);
+    if (guard.active) {
+        applyScale(matrix, scale);
+    }
+    g_renderItemOrig60(self, renderContext, player, obj, a4, a5, a6, a7);
+}
+
+bool resolveProfile12180(uintptr_t &firstPersonTarget, uintptr_t &handTarget,
+                         uintptr_t &itemTarget) {
+    // Anchor: LocalPlayer::handleActorEvent (pristine prologue in 1.21.80).
+    const uintptr_t eventTarget = pl::memory::resolveVtableFunction(
+        kLocalPlayerTypeName, kActorEventVtableSlot, kModule);
+    if (eventTarget == 0 || eventTarget < kActorEventRva ||
+        !isExecutable(reinterpret_cast<const void *>(eventTarget)) ||
+        !matchesEntry(eventTarget, kActorEventEntry, sizeof(kActorEventEntry))) {
+        return false;
+    }
+    const uintptr_t base = eventTarget - kActorEventRva;
+
+    firstPersonTarget = base + kRenderFirstPersonRva;
+    handTarget = base + kRenderHandRva;
+    itemTarget = base + kRenderItemRva;
+
+    return isExecutable(reinterpret_cast<const void *>(firstPersonTarget)) &&
+           matchesEntry(firstPersonTarget, kRenderFirstPersonEntry,
+                        sizeof(kRenderFirstPersonEntry)) &&
+           isExecutable(reinterpret_cast<const void *>(handTarget)) &&
+           matchesEntry(handTarget, kRenderHandEntry, sizeof(kRenderHandEntry)) &&
+           isExecutable(reinterpret_cast<const void *>(itemTarget)) &&
+           matchesEntry(itemTarget, kRenderItemEntry, sizeof(kRenderItemEntry));
+}
+
+bool resolveProfile12660(uintptr_t &firstPersonTarget, uintptr_t &handTarget,
+                         uintptr_t &itemTarget) {
+    const uintptr_t base = moduleBase();
+    if (base == 0) {
+        return false;
+    }
+    firstPersonTarget = base + kRenderFirstPersonRva60;
+    handTarget = base + kRenderHandRva60;
+    itemTarget = base + kRenderItemRva60;
+    return isExecutable(reinterpret_cast<const void *>(firstPersonTarget)) &&
+           matchesEntry(firstPersonTarget, kRenderFirstPersonEntry60,
+                        sizeof(kRenderFirstPersonEntry60)) &&
+           isExecutable(reinterpret_cast<const void *>(handTarget)) &&
+           matchesEntry(handTarget, kRenderHandEntry60, sizeof(kRenderHandEntry60)) &&
+           isExecutable(reinterpret_cast<const void *>(itemTarget)) &&
+           matchesEntry(itemTarget, kRenderItemEntry60, sizeof(kRenderItemEntry60));
+}
+
+bool installHooks(bool verifyProfile) {
     std::lock_guard<std::mutex> lock(g_initMutex);
     if (g_initialized.load(std::memory_order_acquire)) {
         return true;
@@ -449,46 +643,21 @@ bool installHooks(bool verifyV1_21_80Profile) {
         LOGE("View Model hook installation was already attempted and did not complete");
         return false;
     }
-    if (!verifyV1_21_80Profile) {
-        LOGE("View Model profile is only verified for Minecraft 1.21.80.x");
+    if (!verifyProfile) {
+        LOGE("View Model profile was not verified for the running Minecraft version");
         return false;
     }
 
-    // Anchor: LocalPlayer::handleActorEvent (pristine prologue in 1.21.80).
-    const uintptr_t eventTarget = pl::memory::resolveVtableFunction(
-        kLocalPlayerTypeName, kActorEventVtableSlot, kModule);
-    if (eventTarget == 0 || eventTarget < kActorEventRva ||
-        !isExecutable(reinterpret_cast<const void *>(eventTarget)) ||
-        !matchesEntry(eventTarget, kActorEventEntry, sizeof(kActorEventEntry))) {
-        LOGE("LocalPlayer::handleActorEvent slot %zu at 0x%" PRIxPTR
-             " did not match the verified 1.21.80 profile",
-             kActorEventVtableSlot, eventTarget);
-        return false;
-    }
-    const uintptr_t base = eventTarget - kActorEventRva;
-
-    const uintptr_t firstPersonTarget = base + kRenderFirstPersonRva;
-    const uintptr_t handTarget = base + kRenderHandRva;
-    const uintptr_t itemTarget = base + kRenderItemRva;
-
-    if (!isExecutable(reinterpret_cast<const void *>(firstPersonTarget)) ||
-        !matchesEntry(firstPersonTarget, kRenderFirstPersonEntry,
-                      sizeof(kRenderFirstPersonEntry))) {
-        LOGE("renderFirstPerson at RVA 0x%" PRIxPTR
-             " did not match the verified 1.21.80 profile", kRenderFirstPersonRva);
-        return false;
-    }
-    if (!isExecutable(reinterpret_cast<const void *>(handTarget)) ||
-        !matchesEntry(handTarget, kRenderHandEntry, sizeof(kRenderHandEntry))) {
-        LOGE("first-person hand renderer at RVA 0x%" PRIxPTR
-             " did not match the verified 1.21.80 profile", kRenderHandRva);
-        return false;
-    }
-    if (!isExecutable(reinterpret_cast<const void *>(itemTarget)) ||
-        !matchesEntry(itemTarget, kRenderItemEntry, sizeof(kRenderItemEntry))) {
-        LOGE("first-person item renderer at RVA 0x%" PRIxPTR
-             " did not match the verified 1.21.80 profile", kRenderItemRva);
-        return false;
+    uintptr_t firstPersonTarget = 0;
+    uintptr_t handTarget = 0;
+    uintptr_t itemTarget = 0;
+    bool profile60 = false;
+    if (!resolveProfile12180(firstPersonTarget, handTarget, itemTarget)) {
+        profile60 = resolveProfile12660(firstPersonTarget, handTarget, itemTarget);
+        if (!profile60) {
+            LOGE("View Model hooks did not match a verified profile (1.21.80 or 1.26.60)");
+            return false;
+        }
     }
 
     bool expected = false;
@@ -497,33 +666,58 @@ bool installHooks(bool verifyV1_21_80Profile) {
         return false;
     }
 
-    const bool handHooked =
-        pl::memory::hook(reinterpret_cast<void *>(handTarget),
-                         reinterpret_cast<void *>(renderHandDetour),
-                         reinterpret_cast<void **>(&g_renderHandOrig),
-                         pl::memory::HookPriority::High) == 0 &&
-        g_renderHandOrig != nullptr;
-    const bool itemHooked =
-        pl::memory::hook(reinterpret_cast<void *>(itemTarget),
-                         reinterpret_cast<void *>(renderItemDetour),
-                         reinterpret_cast<void **>(&g_renderItemOrig),
-                         pl::memory::HookPriority::High) == 0 &&
-        g_renderItemOrig != nullptr;
-    const bool firstPersonHooked =
-        pl::memory::hook(reinterpret_cast<void *>(firstPersonTarget),
-                         reinterpret_cast<void *>(renderFirstPersonDetour),
-                         reinterpret_cast<void **>(&g_renderFirstPersonOrig),
-                         pl::memory::HookPriority::High) == 0 &&
-        g_renderFirstPersonOrig != nullptr;
+    bool firstPersonHooked = false;
+    bool handHooked = false;
+    bool itemHooked = false;
+    if (profile60) {
+        firstPersonHooked =
+            pl::memory::hook(reinterpret_cast<void *>(firstPersonTarget),
+                             reinterpret_cast<void *>(renderFirstPersonDetour60),
+                             reinterpret_cast<void **>(&g_renderFirstPersonOrig60),
+                             pl::memory::HookPriority::High) == 0 &&
+            g_renderFirstPersonOrig60 != nullptr;
+        handHooked =
+            pl::memory::hook(reinterpret_cast<void *>(handTarget),
+                             reinterpret_cast<void *>(renderHandDetour60),
+                             reinterpret_cast<void **>(&g_renderHandOrig60),
+                             pl::memory::HookPriority::High) == 0 &&
+            g_renderHandOrig60 != nullptr;
+        itemHooked =
+            pl::memory::hook(reinterpret_cast<void *>(itemTarget),
+                             reinterpret_cast<void *>(renderItemDetour60),
+                             reinterpret_cast<void **>(&g_renderItemOrig60),
+                             pl::memory::HookPriority::High) == 0 &&
+            g_renderItemOrig60 != nullptr;
+    } else {
+        firstPersonHooked =
+            pl::memory::hook(reinterpret_cast<void *>(firstPersonTarget),
+                             reinterpret_cast<void *>(renderFirstPersonDetour),
+                             reinterpret_cast<void **>(&g_renderFirstPersonOrig),
+                             pl::memory::HookPriority::High) == 0 &&
+            g_renderFirstPersonOrig != nullptr;
+        handHooked =
+            pl::memory::hook(reinterpret_cast<void *>(handTarget),
+                             reinterpret_cast<void *>(renderHandDetour),
+                             reinterpret_cast<void **>(&g_renderHandOrig),
+                             pl::memory::HookPriority::High) == 0 &&
+            g_renderHandOrig != nullptr;
+        itemHooked =
+            pl::memory::hook(reinterpret_cast<void *>(itemTarget),
+                             reinterpret_cast<void *>(renderItemDetour),
+                             reinterpret_cast<void **>(&g_renderItemOrig),
+                             pl::memory::HookPriority::High) == 0 &&
+            g_renderItemOrig != nullptr;
+    }
     if (!handHooked || !itemHooked || !firstPersonHooked) {
-        LOGE("Failed to install View Model hooks (hand=%d item=%d firstPerson=%d)",
-             handHooked ? 1 : 0, itemHooked ? 1 : 0, firstPersonHooked ? 1 : 0);
+        LOGE("Failed to install View Model hooks (%s: hand=%d item=%d firstPerson=%d)",
+             profile60 ? "1.26.60" : "1.21.80", handHooked ? 1 : 0, itemHooked ? 1 : 0,
+             firstPersonHooked ? 1 : 0);
         return false;
     }
 
-    LOGI("View Model hooks ready (firstPerson=0x%" PRIxPTR ", hand=0x%" PRIxPTR
+    LOGI("View Model hooks ready (%s: firstPerson=0x%" PRIxPTR ", hand=0x%" PRIxPTR
          ", item=0x%" PRIxPTR ")",
-         firstPersonTarget, handTarget, itemTarget);
+         profile60 ? "1.26.60" : "1.21.80", firstPersonTarget, handTarget, itemTarget);
     return true;
 }
 

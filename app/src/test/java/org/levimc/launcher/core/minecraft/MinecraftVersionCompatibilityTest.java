@@ -175,6 +175,18 @@ public class MinecraftVersionCompatibilityTest {
     }
 
     @Test
+    public void viewModelProfileCovers12180And12660() {
+        assertTrue(MinecraftVersionCompatibility.hasViewModelProfile("1.21.80"));
+        assertTrue(MinecraftVersionCompatibility.hasViewModelProfile("1.21.80.25"));
+        assertTrue(MinecraftVersionCompatibility.hasViewModelProfile("1.26.60.4"));
+        assertTrue(MinecraftVersionCompatibility.hasViewModelProfile("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.hasViewModelProfile("1.26.60.100"));
+        assertFalse(MinecraftVersionCompatibility.hasViewModelProfile("1.26.52.3"));
+        assertFalse(MinecraftVersionCompatibility.hasViewModelProfile("1.21.81"));
+        assertFalse(MinecraftVersionCompatibility.hasViewModelProfile("unknown-build"));
+    }
+
+    @Test
     public void leavesUnknownVersionStringsLaunchable() {
         assertTrue(MinecraftVersionCompatibility.isSupportedVersion("unknown-build"));
     }

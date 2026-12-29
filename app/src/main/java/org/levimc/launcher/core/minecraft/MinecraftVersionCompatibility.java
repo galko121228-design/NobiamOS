@@ -290,18 +290,18 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
-     * View Model hooks ItemInHandRenderer::renderFirstPerson (RVA 0x743ae88),
-     * the first-person hand renderer (RVA 0x7438bb4) and the first-person item
-     * renderer (RVA 0x743bc74). All three 64-byte entry prefixes, the matrix
-     * stack offsets (resolved through 0x63de4dc / 0xd1f5c54) and the image base
-     * anchor (LocalPlayer::handleActorEvent, RVA 0x654a460) were verified
-     * against 1.21.80 only, so the native module must stay off everywhere else
-     * and fail closed instead of guessing.
+     * View Model hooks the first-person renderer, the hand renderer and the item renderer and
+     * transforms the top matrix-stack entry for the duration of the vanilla call. 1.21.80:
+     * renderFirstPerson 0x743ae88, hand 0x7438bb4, item 0x743bc74 (base anchor
+     * LocalPlayer::handleActorEvent 0x654a460). 1.26.60: 0xb812b4c, 0xb80f504, 0xb809bf8
+     * with the same matrix-stack layout (verified through the game's accessors 0xae04bb0 /
+     * 0x11a191b8). Native verifies every 64-byte entry prefix and fails closed otherwise.
      */
     public static boolean hasViewModelProfile(String version) {
         int[] parts = parseNormalized(version);
         return parts != null && parts.length >= 3
-                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && parts[0] == 1 && ((parts[1] == 21 && parts[2] == 80)
+                || is12660ProfileVersion(version))
                 && (parts.length < 4 || parts[3] <= 99);
     }
 

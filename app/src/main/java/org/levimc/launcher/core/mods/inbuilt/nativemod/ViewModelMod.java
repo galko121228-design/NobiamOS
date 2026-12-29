@@ -50,7 +50,7 @@ public final class ViewModelMod {
     /** Installs the hooks synchronously. Never call it on the UI thread. */
     public static boolean init() {
         if (!isSupportedVersion()) {
-            Log.w(TAG, "View Model is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "View Model is not verified for Minecraft "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }
@@ -75,7 +75,7 @@ public final class ViewModelMod {
     public static boolean setEnabled(boolean enabled) {
         wanted = enabled;
         if (enabled && !isSupportedVersion()) {
-            Log.w(TAG, "View Model is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "View Model is not verified for Minecraft "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }
