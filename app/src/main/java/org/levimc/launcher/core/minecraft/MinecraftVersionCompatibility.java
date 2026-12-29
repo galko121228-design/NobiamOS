@@ -219,16 +219,21 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
-     * NoRender hooks the fog render pass (RVA 0x7459ea4) and the effect queries
-     * {@code Mob::hasEffect} / {@code Mob::getEffect} (RVA 0xaf65ca4 / 0xaf65d1c;
-     * ids 9/15/30 answer "no effect" while enabled). The addresses and the full
-     * entry prefixes were verified against 1.21.80 only, so the native module
+     * NoRender hooks the fog render pass and the effect queries
+     * {@code Mob::hasEffect} / {@code Mob::getEffect}; ids 9/15/30 answer "no effect"
+     * while enabled. On 1.21.80: fog RVA 0x7459ea4, hasEffect 0xaf65ca4, getEffect
+     * 0xaf65d1c (MobEffect* id at +8). On 1.26.60: fog SetupFogPlayer RVA 0xb7bf714
+     * (LevelRendererPlayer vtable slot 20), hasEffect 0xfd98d48, getEffect 0xfdad7e8
+     * (int id), plus the render passes particles 0xb05e91c, clouds 0xb7f6414, fire
+     * 0xab4e9f4, weather 0xb767fb0 and overlay 0xb7fef24. The addresses and the full
+     * entry prefixes were verified against those two builds only, so the native module
      * must stay off everywhere else and fail closed instead of guessing.
      */
     public static boolean hasNoRenderProfile(String version) {
         int[] parts = parseNormalized(version);
         return parts != null && parts.length >= 3
-                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && parts[0] == 1 && ((parts[1] == 21 && parts[2] == 80)
+                || is12660ProfileVersion(version))
                 && (parts.length < 4 || parts[3] <= 99);
     }
 

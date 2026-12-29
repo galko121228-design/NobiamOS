@@ -10,13 +10,17 @@ import org.levimc.launcher.core.minecraft.MinecraftVersionCompatibility;
  * NoRender: removes the visual fog and the screen effects of Blindness,
  * Darkness and Nausea.
  *
- * The native side hooks the 1.21.80 fog render pass (RVA 0x7459ea4, early
- * return while enabled) and the effect queries Mob::hasEffect / Mob::getEffect
- * (RVA 0xaf65ca4 / 0xaf65d1c, ids 9/15/30 answer "no effect" while enabled).
+ * The native side hooks the fog render pass (early return while enabled) and
+ * the effect queries Mob::hasEffect / Mob::getEffect (ids 9/15/30 answer
+ * "no effect" while enabled). On 1.21.80: fog RVA 0x7459ea4, hasEffect
+ * 0xaf65ca4 / getEffect 0xaf65d1c. On 1.26.60: fog SetupFogPlayer 0xb7bf714
+ * (LevelRendererPlayer vtable slot 20), hasEffect 0xfd98d48 / getEffect
+ * 0xfdad7e8 (int id), plus the render passes particles 0xb05e91c, clouds
+ * 0xb7f6414, fire 0xab4e9f4, weather 0xb767fb0 and overlay 0xb7fef24.
  * When the module is switched off every detour forwards to the original
  * function unchanged. The hooks and entry prefixes were verified against
- * Minecraft 1.21.80 only, so {@link #init()} refuses to install anything on
- * any other build.
+ * Minecraft 1.21.80 and 1.26.60 only, so {@link #init()} refuses to install
+ * anything on any other build.
  */
 public final class NoRenderMod {
     private static final String TAG = "NoRenderMod";
@@ -40,7 +44,7 @@ public final class NoRenderMod {
     /** Installs the hooks synchronously. Never call it on the UI thread. */
     public static boolean init() {
         if (!isSupportedVersion()) {
-            Log.w(TAG, "NoRender is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "NoRender is only verified for Minecraft 1.21.80 / 1.26.60, current is "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }
@@ -61,7 +65,7 @@ public final class NoRenderMod {
     public static boolean setEnabled(boolean enabled) {
         wanted = enabled;
         if (enabled && !isSupportedVersion()) {
-            Log.w(TAG, "NoRender is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "NoRender is only verified for Minecraft 1.21.80 / 1.26.60, current is "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }
