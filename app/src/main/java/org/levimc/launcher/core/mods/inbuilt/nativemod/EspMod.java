@@ -1,4 +1,4 @@
-﻿package org.levimc.launcher.core.mods.inbuilt.nativemod;
+package org.levimc.launcher.core.mods.inbuilt.nativemod;
 
 import android.os.Handler;
 import android.os.Looper;
