@@ -9,10 +9,10 @@ import org.levimc.launcher.core.minecraft.MinecraftVersionCompatibility;
 /**
  * Fullbright: forces the lightmap to maximum brightness.
  *
- * The native side hooks the three 1.21.80 lightmap pixel writers and fills the 16x16 RGBA buffer
- * with white after calling the original; no game function is called from Java. The hooks and the
- * image/buffer offsets were verified against Minecraft 1.21.80 only, so {@link #init()} refuses
- * to install anything on any other build.
+ * On 1.21.80 the native side hooks the three lightmap pixel writers and fills the 16x16 RGBA
+ * buffer with white after calling the original; on 1.26.60 it locates the heavily verified
+ * {@code gfx_gamma} brightness option object and writes its value fields directly. No game
+ * function is called from Java; unsupported builds fail closed in {@link #init()}.
  */
 public final class FullbrightMod {
     private static final String TAG = "LeviFullbright";
@@ -36,7 +36,7 @@ public final class FullbrightMod {
     /** Installs the hooks synchronously. Scans the game library: never call it on the UI thread. */
     public static boolean init() {
         if (!isSupportedVersion()) {
-            Log.w(TAG, "fullbright is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "fullbright has no verified profile for Minecraft "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }
@@ -56,7 +56,7 @@ public final class FullbrightMod {
     public static boolean setEnabled(boolean enabled) {
         wanted = enabled;
         if (enabled && !isSupportedVersion()) {
-            Log.w(TAG, "fullbright is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "fullbright has no verified profile for Minecraft "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }

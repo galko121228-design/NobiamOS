@@ -65,7 +65,10 @@ public class MinecraftVersionCompatibilityTest {
         assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.21.79"));
         assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.21.80.100"));
         assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.21.132.3"));
-        assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("26.60.6"));
+        assertTrue(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.26.60.4"));
+        assertTrue(MinecraftVersionCompatibility.hasArmorDurabilityProfile("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.26.60.100"));
+        assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("1.26.52.3"));
         assertFalse(MinecraftVersionCompatibility.hasArmorDurabilityProfile("unknown-build"));
 
         assertTrue(MinecraftVersionCompatibility.hasPotionHudProfile("1.21.80"));
@@ -86,7 +89,10 @@ public class MinecraftVersionCompatibilityTest {
         assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("1.21.79"));
         assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("1.21.80.100"));
         assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("1.21.132.3"));
-        assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("26.60.6"));
+        assertTrue(MinecraftVersionCompatibility.hasFullbrightProfile("1.26.60.4"));
+        assertTrue(MinecraftVersionCompatibility.hasFullbrightProfile("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("1.26.60.100"));
+        assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("1.26.52.3"));
         assertFalse(MinecraftVersionCompatibility.hasFullbrightProfile("unknown-build"));
     }
 

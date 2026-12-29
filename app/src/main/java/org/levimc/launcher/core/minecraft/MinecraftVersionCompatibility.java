@@ -139,15 +139,18 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
-     * The armor durability HUD hooks {@code HudArmorRenderer::update} (vtable slot 4) and resolves
-     * the equipment accessor by its exact byte signature. Both the slot layout and the signature
-     * were verified against 1.21.80 only, so the native module must stay off everywhere else and
-     * fail closed instead of guessing.
+     * The armor durability HUD hooks {@code HudArmorRenderer::update} (vtable slot 4) and reads
+     * the armor stacks through the equipment accessor plus the stack damage getter and
+     * {@code Item::getMaxDamage}. Profiles exist for 1.21.80 (signature scan, getMaxDamage slot
+     * 36) and 1.26.60 (base-relative RVAs from update, getMaxDamage slot 37, 0x20 damage field);
+     * native verifies every entry byte, picks the first fully matching profile and fails closed
+     * everywhere else.
      */
     public static boolean hasArmorDurabilityProfile(String version) {
         int[] parts = parseNormalized(version);
         return parts != null && parts.length >= 3
-                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && parts[0] == 1 && (parts[1] == 21 && parts[2] == 80
+                || is12660ProfileVersion(version))
                 && (parts.length < 4 || parts[3] <= 99);
     }
 
@@ -175,15 +178,17 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
-     * Fullbright hooks the lightmap pixel writers of the Base/Overworld/Nether/End
-     * {@code LightTextureImageBuilder} vtables and patches the 16x16 RGBA buffer at image+0x18.
-     * The vtable slots, writer signatures and buffer layout were verified against 1.21.80 only,
-     * so the native module must stay off everywhere else and fail closed instead of guessing.
+     * Fullbright: on 1.21.80 it hooks the lightmap pixel writers of the Base/Overworld/Nether/End
+     * {@code LightTextureImageBuilder} vtables and patches the 16x16 RGBA buffer at image+0x18;
+     * on 1.26.60 it locates the {@code gfx_gamma} OptionFloat object (vtable base+0x13B56C68)
+     * and writes its value fields directly. Native verifies the option vtable/constructor entry
+     * bytes and fails closed everywhere else.
      */
     public static boolean hasFullbrightProfile(String version) {
         int[] parts = parseNormalized(version);
         return parts != null && parts.length >= 3
-                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && parts[0] == 1 && ((parts[1] == 21 && parts[2] == 80)
+                || is12660ProfileVersion(version))
                 && (parts.length < 4 || parts[3] <= 99);
     }
 
