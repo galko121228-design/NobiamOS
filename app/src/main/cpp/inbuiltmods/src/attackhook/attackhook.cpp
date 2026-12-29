@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 
 #include "common/synthetic_attack.h"
 #include "pl/memory/Hook.hpp"
@@ -73,7 +74,23 @@ constexpr uint8_t kTouchAttackActionEntry[] = {
     0xe8, 0x16, 0x40, 0xf9, 0xf5, 0x03, 0x02, 0xaa,
 };
 
+// 1.26.60: LocalPlayer primary vtable slot 112 is LocalPlayerSwing at RVA
+// 0xaf60d78 (BedrockTools LocalPlayerSwing). Its signature gained two int
+// arguments (x1, x2) which must be forwarded unchanged. The touch attack action
+// handler has not been located on 1.26.60; when no swing happens (possible air
+// taps) nothing is counted, never guessed from input.
+constexpr uintptr_t kLocalPlayerSwingRva60 = 0xaf60d78;
+constexpr uint8_t kLocalPlayerSwingEntry60[] = {
+    0xff, 0xc3, 0x02, 0xd1, 0xfd, 0x7b, 0x07, 0xa9,
+    0xf7, 0x43, 0x00, 0xf9, 0xf6, 0x57, 0x09, 0xa9,
+    0xf4, 0x4f, 0x0a, 0xa9, 0xfd, 0xc3, 0x01, 0x91,
+    0x57, 0xd0, 0x3b, 0xd5, 0xf5, 0x03, 0x02, 0x2a,
+    0xf6, 0x03, 0x01, 0x2a, 0xe8, 0x16, 0x40, 0xf9,
+    0xf4, 0x03, 0x00, 0xaa, 0xa8, 0x83, 0x1f, 0xf8,
+};
+
 using LocalPlayerSwingFn = void (*)(void *);
+using LocalPlayerSwingFn60 = void (*)(void *, int, int);
 using TouchAttackActionFn = void (*)(void *, const int32_t *, void *, void *);
 
 std::atomic<bool> g_initialized{false};
@@ -82,6 +99,7 @@ std::atomic<bool> g_installAttempted{false};
 std::atomic<uint32_t> g_attackSequence{0};
 std::mutex g_initMutex;
 LocalPlayerSwingFn g_localPlayerSwingOrig = nullptr;
+LocalPlayerSwingFn60 g_localPlayerSwingOrig60 = nullptr;
 TouchAttackActionFn g_touchAttackActionOrig = nullptr;
 
 bool isExecutable(const void *pointer) {
@@ -128,6 +146,37 @@ void localPlayerSwingHook(void *self) {
   }
 }
 
+void localPlayerSwingHook60(void *self, int a1, int a2) {
+  if (gSyntheticAttackDepth.load(std::memory_order_relaxed) == 0) {
+    g_attackSequence.fetch_add(1, std::memory_order_release);
+  }
+  if (g_localPlayerSwingOrig60 != nullptr) {
+    g_localPlayerSwingOrig60(self, a1, a2);
+  }
+}
+
+uintptr_t moduleBase() {
+  struct Query {
+    uintptr_t base = 0;
+  } query;
+  dl_iterate_phdr(
+      [](dl_phdr_info *info, size_t, void *data) -> int {
+        auto *q = static_cast<Query *>(data);
+        const std::string_view path =
+            info->dlpi_name != nullptr ? info->dlpi_name : "";
+        constexpr std::string_view kSuffix = "libminecraftpe.so";
+        if (path.size() >= kSuffix.size() &&
+            path.compare(path.size() - kSuffix.size(), kSuffix.size(),
+                         kSuffix) == 0) {
+          q->base = static_cast<uintptr_t>(info->dlpi_addr);
+          return 1;
+        }
+        return 0;
+      },
+      &query);
+  return query.base;
+}
+
 // Runs on the game thread for every touch attack-button action, including taps
 // that target nothing (air swings). Only the two attack action ids are counted;
 // the Java tracker still requires a fresh touch-down edge for each event.
@@ -163,12 +212,39 @@ bool ensureLocalPlayerSwingHook() {
     LOGE("Failed to resolve LocalPlayer::swing: 0x%" PRIxPTR, target);
     return false;
   }
-  if (!matchesEntry(target, kLocalPlayerSwingEntry,
-                    sizeof(kLocalPlayerSwingEntry))) {
+  const bool profile12180 =
+      matchesEntry(target, kLocalPlayerSwingEntry,
+                   sizeof(kLocalPlayerSwingEntry));
+  const uintptr_t base = moduleBase();
+  const bool profile12660 =
+      base != 0 && target == base + kLocalPlayerSwingRva60 &&
+      matchesEntry(target, kLocalPlayerSwingEntry60,
+                   sizeof(kLocalPlayerSwingEntry60));
+  if (!profile12180 && !profile12660) {
     LOGE("LocalPlayer slot %zu at 0x%" PRIxPTR
-         " did not match the verified 1.21.80 profile",
+         " did not match a verified profile",
          kLocalPlayerSwingVtableSlot, target);
     return false;
+  }
+  if (profile12660) {
+    bool expected = false;
+    if (!g_installAttempted.compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel)) {
+      return false;
+    }
+    if (pl::memory::hook(
+            reinterpret_cast<void *>(target),
+            reinterpret_cast<void *>(localPlayerSwingHook60),
+            reinterpret_cast<void **>(&g_localPlayerSwingOrig60)) != 0 ||
+        g_localPlayerSwingOrig60 == nullptr) {
+      LOGE("Failed to install 1.26.60 LocalPlayer::swing hook at 0x%" PRIxPTR,
+           target);
+      return false;
+    }
+    g_initialized.store(true, std::memory_order_release);
+    LOGI("Successfully hooked LocalPlayerSwing (1.26.60) at 0x%" PRIxPTR,
+         target);
+    return true;
   }
 
   // The touch attack action handler is located from the already verified

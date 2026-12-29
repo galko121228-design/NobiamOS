@@ -386,15 +386,17 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
-     * The attack CPS counter on 1.21.80 polls a native counter incremented by a hook on
-     * {@code LocalPlayer::swing} (primary vtable slot 112, RVA 0x6543f10). The slot and the
-     * 48-byte entry prefix were byte-verified against 1.21.80 only; the native module refuses
-     * to install on every other build and those keep the legacy preloader attack callback.
+     * The attack CPS counter polls a native counter incremented by a hook on
+     * {@code LocalPlayer::swing} (primary vtable slot 112). 1.21.80: RVA 0x6543f10 plus the
+     * touch attack action handler at 0x5efd0b4. 1.26.60: LocalPlayerSwing RVA 0xaf60d78
+     * (three-argument signature, forwarded unchanged; no action handler hook yet). Native
+     * verifies the 48-byte entry bytes and fails closed everywhere else.
      */
     public static boolean hasAttackCpsProfile(String version) {
         int[] parts = parseNormalized(version);
         return parts != null && parts.length >= 3
-                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && parts[0] == 1 && ((parts[1] == 21 && parts[2] == 80)
+                || is12660ProfileVersion(version))
                 && (parts.length < 4 || parts[3] <= 99);
     }
 

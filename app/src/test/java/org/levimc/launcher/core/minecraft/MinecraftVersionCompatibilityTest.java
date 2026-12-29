@@ -112,6 +112,15 @@ public class MinecraftVersionCompatibilityTest {
         assertFalse(MinecraftVersionCompatibility.hasEspProfile("1.26.52.3"));
         assertFalse(MinecraftVersionCompatibility.hasEspProfile("1.21.81"));
         assertFalse(MinecraftVersionCompatibility.hasEspProfile("unknown-build"));
+
+        assertTrue(MinecraftVersionCompatibility.hasAttackCpsProfile("1.21.80"));
+        assertTrue(MinecraftVersionCompatibility.hasAttackCpsProfile("1.21.80.25"));
+        assertTrue(MinecraftVersionCompatibility.hasAttackCpsProfile("1.26.60.4"));
+        assertTrue(MinecraftVersionCompatibility.hasAttackCpsProfile("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.hasAttackCpsProfile("1.26.60.100"));
+        assertFalse(MinecraftVersionCompatibility.hasAttackCpsProfile("1.26.52.3"));
+        assertFalse(MinecraftVersionCompatibility.hasAttackCpsProfile("1.21.81"));
+        assertFalse(MinecraftVersionCompatibility.hasAttackCpsProfile("unknown-build"));
     }
 
     @Test
