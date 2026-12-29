@@ -329,16 +329,18 @@ public final class MinecraftVersionCompatibility {
     }
 
     /**
-     * The nametag icon hooks {@code HudNameTagRenderer::render} (vtable slot 17) and resolves the
-     * {@code LocalPlayer} primary vtable through its RTTI typeinfo to detect the local player.
-     * The vtable slot, the render prologue and the RTTI layout were verified against 1.21.80
-     * only, so the native module must stay off everywhere else and fail closed instead of
-     * guessing.
+     * The nametag icon resolves the {@code LocalPlayer} primary vtable through its RTTI
+     * typeinfo to detect the local player. On 1.21.80 it hooks {@code HudNameTagRenderer::render}
+     * (vtable slot 17) and reads the rectangle from the 6th argument. On 1.26.60 the renderer has
+     * no out-buffer argument, so it hooks the nametag background helper (RVA 0x99d2968), accepts
+     * only calls returning to the renderer (0x9a289d4) and reads the rectangle from its float
+     * arguments. Native verifies both entries and fails closed everywhere else.
      */
     public static boolean hasNametagProfile(String version) {
         int[] parts = parseNormalized(version);
         return parts != null && parts.length >= 3
-                && parts[0] == 1 && parts[1] == 21 && parts[2] == 80
+                && parts[0] == 1 && ((parts[1] == 21 && parts[2] == 80)
+                || is12660ProfileVersion(version))
                 && (parts.length < 4 || parts[3] <= 99);
     }
 

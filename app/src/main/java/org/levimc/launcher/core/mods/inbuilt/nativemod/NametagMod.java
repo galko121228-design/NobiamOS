@@ -34,7 +34,7 @@ public final class NametagMod {
     /** Installs the hook synchronously. Scans the game library: never call it on the UI thread. */
     public static boolean init() {
         if (!isSupportedVersion()) {
-            Log.w(TAG, "nametag icon is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "nametag icon is not verified for Minecraft "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }
@@ -54,7 +54,7 @@ public final class NametagMod {
     public static boolean setEnabled(boolean enabled) {
         wanted = enabled;
         if (enabled && !isSupportedVersion()) {
-            Log.w(TAG, "nametag icon is only verified for Minecraft 1.21.80, current is "
+            Log.w(TAG, "nametag icon is not verified for Minecraft "
                     + MinecraftVersionCompatibility.getCurrentVersion());
             return false;
         }

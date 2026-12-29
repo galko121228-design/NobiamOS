@@ -69,7 +69,26 @@ constexpr uint8_t kRenderBodyPattern[] = {
     0x88, 0x17, 0x40, 0xf9, 0xe0, 0x03, 0x03, 0xaa};
 constexpr size_t kRenderBodyPatternOffset = 0x1c;
 
-// FUN_074a4350(ctx) == *(ctx + 0x10): the actor whose name tag is being rendered.
+// 1.26.60 profile. HudNameTagRenderer::render is still at vtable slot 17 but its
+// signature lost the out-buffer argument (only self, ctx, screenCtx, renderData);
+// the tag quad is computed on the stack and handed to the shared nametag
+// background helper (RVA 0x99d2968, called from 0x9a289d0 with the rectangle in
+// s0=left, s1=top, s2=right, s3=bottom and the actor in x1). We therefore hook
+// that helper, accept only calls returning to 0x9a289d4 inside the renderer and
+// publish the rectangle for the local player. The render entry is verified as a
+// profile anchor as well.
+constexpr uintptr_t kRenderRva60 = 0x9a2861c;
+constexpr uintptr_t kQuadRendererRva60 = 0x99d2968;
+constexpr uintptr_t kQuadReturnRva60 = 0x9a289d4;
+constexpr uint8_t kRenderEntry60[] = {
+    0xff, 0xc3, 0x05, 0xd1, 0xec, 0x73, 0x00, 0xfd, 0xeb, 0x2b, 0x0f, 0x6d,
+    0xe1, 0x23, 0x10, 0x6d, 0xfd, 0x7b, 0x11, 0xa9, 0xfc, 0x6f, 0x12, 0xa9,
+    0xfa, 0x67, 0x13, 0xa9, 0xf8, 0x5f, 0x14, 0xa9, 0xf6, 0x57, 0x15, 0xa9,
+    0xf4, 0x4f, 0x16, 0xa9, 0xfd, 0x43, 0x04, 0x91, 0x5a, 0xd0, 0x3b, 0xd5};
+constexpr uint8_t kQuadEntry60[] = {
+    0xff, 0x03, 0x02, 0xd1, 0xeb, 0x2b, 0x03, 0x6d, 0xe9, 0x23, 0x04, 0x6d,
+    0xfd, 0x7b, 0x05, 0xa9, 0xf5, 0x33, 0x00, 0xf9, 0xf4, 0x4f, 0x07, 0xa9,
+    0xfd, 0x43, 0x01, 0x91, 0x55, 0xd0, 0x3b, 0xd5};
 constexpr size_t kCtxActorOffset = 0x10;
 
 // LocalPlayer RTTI type name (Itanium ABI length-prefixed, NUL-terminated). The primary
@@ -88,6 +107,30 @@ std::atomic<uintptr_t> g_localPlayerVptr{0};
 
 using RenderFn = void (*)(void *, void *, void *, void *, void *, void *);
 RenderFn g_renderOrig = nullptr;
+
+using QuadFn = void (*)(void *, void *, void *, float, float, float, float);
+QuadFn g_quadOrig = nullptr;
+std::atomic<uintptr_t> g_expectedQuadReturn{0};
+
+uintptr_t moduleBase() {
+    struct Query {
+        uintptr_t base = 0;
+    } query;
+    dl_iterate_phdr(
+        [](dl_phdr_info *info, size_t, void *data) -> int {
+            auto *q = static_cast<Query *>(data);
+            const std::string_view path = info->dlpi_name != nullptr ? info->dlpi_name : "";
+            constexpr std::string_view kSuffix = "libminecraftpe.so";
+            if (path.size() >= kSuffix.size() &&
+                path.compare(path.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0) {
+                q->base = static_cast<uintptr_t>(info->dlpi_addr);
+                return 1;
+            }
+            return 0;
+        },
+        &query);
+    return query.base;
+}
 
 std::mutex g_snapshotMutex;
 struct Snapshot {
@@ -311,17 +354,66 @@ void renderDetour(void *self, void *ctx, void *screenCtx, void *renderData, void
     publish(rect[0], rect[1], rect[2], rect[3]);
 }
 
+// 1.26.60 nametag background quad (s0=left, s1=top, s2=right, s3=bottom).
+void quadDetour(void *self, void *actor, void *text, float left, float top, float right,
+                float bottom) {
+    if (g_quadOrig != nullptr) {
+        g_quadOrig(self, actor, text, left, top, right, bottom);
+    }
+    if (!g_enabled.load(std::memory_order_relaxed) || actor == nullptr) {
+        return;
+    }
+    const uintptr_t returnAddress =
+        reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    if (returnAddress != g_expectedQuadReturn.load(std::memory_order_relaxed)) {
+        return;  // some other nametag helper call site
+    }
+    const uintptr_t localPlayerVptr = g_localPlayerVptr.load(std::memory_order_relaxed);
+    if (localPlayerVptr == 0) {
+        return;
+    }
+    uintptr_t actorVptr = 0;
+    if (!readMemory(reinterpret_cast<uintptr_t>(actor), &actorVptr, sizeof(actorVptr)) ||
+        actorVptr != localPlayerVptr) {
+        return;
+    }
+    publish(left, right, top, bottom);
+}
+
 bool installHook() {
     const uintptr_t render = pl::memory::resolveVtableFunction(
         kRendererTypeName, kRenderVtableSlot, kModule);
-    if (render == 0 || !isExecutable(reinterpret_cast<const void *>(render)) ||
-        !matchesEntry(render, kRenderEntry, sizeof(kRenderEntry)) ||
-        !matchesEntry(render + kRenderBodyPatternOffset, kRenderBodyPattern,
-                      sizeof(kRenderBodyPattern))) {
-        LOGE("HudNameTagRenderer::render was not found or did not match the 1.21.80 profile "
+    const bool profile12180 =
+        render != 0 && isExecutable(reinterpret_cast<const void *>(render)) &&
+        matchesEntry(render, kRenderEntry, sizeof(kRenderEntry)) &&
+        matchesEntry(render + kRenderBodyPatternOffset, kRenderBodyPattern,
+                     sizeof(kRenderBodyPattern));
+    const uintptr_t base = moduleBase();
+    const bool profile12660 =
+        base != 0 && render == base + kRenderRva60 &&
+        matchesEntry(render, kRenderEntry60, sizeof(kRenderEntry60));
+    if (!profile12180 && !profile12660) {
+        LOGE("HudNameTagRenderer::render was not found or did not match a known profile "
              "(slot %zu at 0x%" PRIxPTR ")",
              kRenderVtableSlot, render);
         return false;
+    }
+
+    uintptr_t hookTarget = render;
+    void *detour = reinterpret_cast<void *>(renderDetour);
+    void **orig = reinterpret_cast<void **>(&g_renderOrig);
+    uintptr_t expectedReturn = 0;
+    if (!profile12180) {
+        const uintptr_t quad = base + kQuadRendererRva60;
+        if (!isExecutable(reinterpret_cast<const void *>(quad)) ||
+            !matchesEntry(quad, kQuadEntry60, sizeof(kQuadEntry60))) {
+            LOGE("1.26.60 nametag background helper did not match at 0x%" PRIxPTR, quad);
+            return false;
+        }
+        hookTarget = quad;
+        detour = reinterpret_cast<void *>(quadDetour);
+        orig = reinterpret_cast<void **>(&g_quadOrig);
+        expectedReturn = base + kQuadReturnRva60;
     }
 
     const uintptr_t localPlayerVptr = resolveLocalPlayerVptr();
@@ -338,17 +430,19 @@ bool installHook() {
     }
 
     g_localPlayerVptr.store(localPlayerVptr, std::memory_order_relaxed);
-    if (pl::memory::hook(reinterpret_cast<void *>(render), reinterpret_cast<void *>(renderDetour),
-                         reinterpret_cast<void **>(&g_renderOrig),
+    g_expectedQuadReturn.store(expectedReturn, std::memory_order_relaxed);
+    if (pl::memory::hook(reinterpret_cast<void *>(hookTarget), detour, orig,
                          pl::memory::HookPriority::High) != 0 ||
-        g_renderOrig == nullptr) {
-        LOGE("Failed to install HudNameTagRenderer::render hook at 0x%" PRIxPTR, render);
+        *orig == nullptr) {
+        LOGE("Failed to install nametag hook at 0x%" PRIxPTR, hookTarget);
         g_localPlayerVptr.store(0, std::memory_order_relaxed);
+        g_expectedQuadReturn.store(0, std::memory_order_relaxed);
         return false;
     }
 
-    LOGI("nametag HUD ready (render 0x%" PRIxPTR ", localPlayer vptr 0x%" PRIxPTR ")", render,
-         localPlayerVptr);
+    LOGI("nametag HUD ready (profile %s, target 0x%" PRIxPTR ", localPlayer vptr 0x%" PRIxPTR
+         ")",
+         profile12180 ? "1.21.80" : "1.26.60", hookTarget, localPlayerVptr);
     return true;
 }
 
