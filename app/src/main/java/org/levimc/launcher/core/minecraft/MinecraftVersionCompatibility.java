@@ -99,9 +99,14 @@ public final class MinecraftVersionCompatibility {
         return hasCameraFovProfile(currentVersion);
     }
 
-    /** Zoom: verified 1.21.80 tryGetFOV profile plus the legacy 1.26.52 family. */
+    /**
+     * Zoom: verified 1.21.80 tryGetFOV profile, the legacy 1.26.52 family, and the 1.26.60
+     * option profile (writes the {@code gfx_field_of_view} OptionFloat object located by its
+     * verified vtable base+0x13B56C68; native fails closed if the object is not found).
+     */
     public static boolean hasZoomProfile(String version) {
-        return hasCameraFovProfile(version) || hasCameraApiVtableProfile(version);
+        return hasCameraFovProfile(version) || hasCameraApiVtableProfile(version)
+                || is12660ProfileVersion(version);
     }
 
     public static boolean hasZoomProfile() {

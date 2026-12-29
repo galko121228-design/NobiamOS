@@ -109,6 +109,9 @@ public class MinecraftVersionCompatibilityTest {
         assertTrue(MinecraftVersionCompatibility.hasZoomProfile("1.21.80"));
         assertTrue(MinecraftVersionCompatibility.hasZoomProfile("1.21.80.25"));
         assertTrue(MinecraftVersionCompatibility.hasZoomProfile("1.26.52.3"));
+        assertTrue(MinecraftVersionCompatibility.hasZoomProfile("1.26.60.4"));
+        assertTrue(MinecraftVersionCompatibility.hasZoomProfile("26.60.6"));
+        assertFalse(MinecraftVersionCompatibility.hasZoomProfile("1.26.60.100"));
         assertFalse(MinecraftVersionCompatibility.hasZoomProfile("1.21.81"));
         assertFalse(MinecraftVersionCompatibility.hasZoomProfile("1.21.79"));
         assertFalse(MinecraftVersionCompatibility.hasZoomProfile("1.26.53"));

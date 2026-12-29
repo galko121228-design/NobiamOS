@@ -2,14 +2,19 @@
 #include <dlfcn.h>
 #include <elf.h>
 #include <link.h>
+#include <sys/uio.h>
+#include <unistd.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cinttypes>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <jni.h>
 #include <mutex>
+#include <string_view>
 
 #include "common/transition.h"
 #include "pl/memory/Hook.hpp"
@@ -269,6 +274,256 @@ bool findAndHookFovCalculator(bool verifyV1_21_80Profile) {
   LOGI("Successfully hooked camera FOV calculator at 0x%" PRIxPTR, target);
   return true;
 }
+
+// ---- 1.26.60 option profile ----
+// No hooks: the game's own "gfx_field_of_view" OptionFloat object (vtable address point
+// base+0x13B56C68, slot 0 = 0xcfac744, ctor 0xcf966b8) is located by scanning rw anonymous
+// memory and its value fields (+0x18/+0x1c) are written directly, mirroring libware. While
+// zooming the range (+0x10 min, +0x14 max) is widened to 1..170 and restored afterwards.
+constexpr uintptr_t kOptionFloatVtableRva60 = 0x13b56c68;
+constexpr uintptr_t kOptionFloatSlot0Rva60 = 0xcfac744;
+constexpr uintptr_t kOptionFloatCtorRva60 = 0xcf966b8;
+constexpr uint8_t kOptionFloatSlot0Entry60[] = {
+    0xfd, 0x7b, 0xbe, 0xa9, 0xf3, 0x0b, 0x00, 0xf9, 0xfd, 0x03, 0x00, 0x91, 0x13, 0x04, 0x40, 0xf9};
+constexpr uint8_t kOptionFloatCtorEntry60[] = {
+    0xff, 0xc3, 0x02, 0xd1, 0xeb, 0x2b, 0x04, 0x6d, 0xe9, 0x23, 0x05, 0x6d, 0xfd, 0x7b, 0x06, 0xa9};
+constexpr size_t kFovOptionMinOffset = 0x10;
+constexpr size_t kFovOptionMaxOffset = 0x14;
+constexpr size_t kFovOptionValueOffset = 0x18;
+constexpr size_t kFovOptionValue2Offset = 0x1c;
+constexpr size_t kOptionNameHolderField = 0x08;
+constexpr size_t kOptionHolderNameOffset = 0x110;
+constexpr float kFovRangeMin60 = 30.0f;
+constexpr float kFovRangeMax60 = 110.0f;
+constexpr float kFovArenaMin60 = 1.0f;
+constexpr float kFovArenaMax60 = 170.0f;
+constexpr char kFovOptionName[] = "gfx_field_of_view";
+constexpr size_t kFovOptionNameLength = 18;
+
+std::atomic<bool> g_option60{false};
+std::atomic<uintptr_t> g_fovOption{0};
+bool g_fovOptionSaved = false;
+float g_fovOptionOriginals[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+uintptr_t moduleBase(std::string_view name) {
+  struct Query {
+    std::string_view name;
+    uintptr_t base;
+  } query{name, 0};
+  dl_iterate_phdr(
+      [](dl_phdr_info *info, size_t, void *data) -> int {
+        auto *q = static_cast<Query *>(data);
+        const std::string_view path = info->dlpi_name != nullptr ? info->dlpi_name : "";
+        if (path.size() >= q->name.size() &&
+            path.compare(path.size() - q->name.size(), q->name.size(), q->name) == 0) {
+          q->base = static_cast<uintptr_t>(info->dlpi_addr);
+          return 1;
+        }
+        return 0;
+      },
+      &query);
+  return query.base;
+}
+
+bool safeReadMem(uintptr_t address, void *out, size_t size) {
+  if (address < 0x10000 || out == nullptr || size == 0) {
+    return false;
+  }
+  iovec local{out, size};
+  iovec remote{reinterpret_cast<void *>(address), size};
+  return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) ==
+         static_cast<ssize_t>(size);
+}
+
+bool safeWriteMem(uintptr_t address, const void *data, size_t size) {
+  if (address < 0x10000 || data == nullptr || size == 0) {
+    return false;
+  }
+  iovec local{const_cast<void *>(data), size};
+  iovec remote{reinterpret_cast<void *>(address), size};
+  return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) ==
+         static_cast<ssize_t>(size);
+}
+
+bool isOptionFloatProfile60(uintptr_t base) {
+  if (base == 0) {
+    return false;
+  }
+  uintptr_t slot0 = 0;
+  return safeReadMem(base + kOptionFloatVtableRva60, &slot0, sizeof(slot0)) &&
+         slot0 == base + kOptionFloatSlot0Rva60 &&
+         matchesEntry(base + kOptionFloatSlot0Rva60, kOptionFloatSlot0Entry60,
+                      sizeof(kOptionFloatSlot0Entry60)) &&
+         matchesEntry(base + kOptionFloatCtorRva60, kOptionFloatCtorEntry60,
+                      sizeof(kOptionFloatCtorEntry60));
+}
+
+bool fovOptionMatches(uintptr_t object, uintptr_t vptr) {
+  uintptr_t holder = 0;
+  if (!safeReadMem(object + kOptionNameHolderField, &holder, sizeof(holder)) ||
+      holder == 0 || (holder & 7) != 0) {
+    return false;
+  }
+  uint8_t raw[24] = {0};
+  if (!safeReadMem(holder + kOptionHolderNameOffset, raw, sizeof(raw))) {
+    return false;
+  }
+  const uint8_t first = raw[0];
+  if ((first & 1) == 0) {
+    if (static_cast<size_t>(first >> 1) != kFovOptionNameLength ||
+        std::memcmp(raw + 1, kFovOptionName, kFovOptionNameLength) != 0) {
+      return false;
+    }
+  } else {
+    uint64_t length = 0;
+    uint64_t pointer = 0;
+    std::memcpy(&length, raw + 8, sizeof(length));
+    std::memcpy(&pointer, raw + 16, sizeof(pointer));
+    if (length != kFovOptionNameLength || pointer < 0x10000) {
+      return false;
+    }
+    char name[24] = {0};
+    if (!safeReadMem(static_cast<uintptr_t>(pointer), name, kFovOptionNameLength) ||
+        std::memcmp(name, kFovOptionName, kFovOptionNameLength) != 0) {
+      return false;
+    }
+  }
+  uintptr_t confirmedVptr = 0;
+  if (!safeReadMem(object, &confirmedVptr, sizeof(confirmedVptr)) ||
+      confirmedVptr != vptr) {
+    return false;
+  }
+  float range[2] = {0.0f, 0.0f};
+  if (!safeReadMem(object + kFovOptionMinOffset, range, sizeof(range))) {
+    return false;
+  }
+  return range[0] == kFovRangeMin60 && range[1] == kFovRangeMax60;
+}
+
+uintptr_t findFovOption(uintptr_t base) {
+  const uintptr_t vptr = base + kOptionFloatVtableRva60;
+  FILE *maps = std::fopen("/proc/self/maps", "r");
+  if (maps == nullptr) {
+    return 0;
+  }
+  constexpr size_t kChunk = 16 * 1024;
+  std::array<uint8_t, kChunk> buffer{};
+  uintptr_t found = 0;
+  char line[512];
+  while (found == 0 && std::fgets(line, sizeof(line), maps) != nullptr) {
+    unsigned long start = 0;
+    unsigned long end = 0;
+    char perms[8] = {0};
+    if (std::sscanf(line, "%lx-%lx %7s", &start, &end, perms) != 3) {
+      continue;
+    }
+    if (perms[0] != 'r' || perms[1] != 'w' || perms[2] != 'p') {
+      continue;
+    }
+    if (std::strstr(line, ".so") != nullptr || std::strstr(line, "/dev/") != nullptr ||
+        std::strstr(line, "[stack") != nullptr) {
+      continue;
+    }
+    if (end <= start || end - start > 0x10000000UL || start < 0x10000UL) {
+      continue;
+    }
+    uintptr_t cursor = static_cast<uintptr_t>(start);
+    const uintptr_t limit = static_cast<uintptr_t>(end);
+    while (cursor < limit && found == 0) {
+      const size_t want =
+          static_cast<size_t>(limit - cursor) < kChunk
+              ? static_cast<size_t>(limit - cursor)
+              : kChunk;
+      if (!safeReadMem(cursor, buffer.data(), want)) {
+        cursor += 0x1000;
+        continue;
+      }
+      for (size_t offset = 0; offset + 8 <= want; offset += 8) {
+        uintptr_t word = 0;
+        std::memcpy(&word, buffer.data() + offset, sizeof(word));
+        if (word == vptr && fovOptionMatches(cursor + offset, vptr)) {
+          found = cursor + offset;
+          break;
+        }
+      }
+      cursor += want;
+    }
+  }
+  std::fclose(maps);
+  return found;
+}
+
+// Caller holds g_stateMutex.
+bool resolveFovOptionLocked() {
+  const uintptr_t base = moduleBase("libminecraftpe.so");
+  if (!isOptionFloatProfile60(base)) {
+    return false;
+  }
+  const uintptr_t vptr = base + kOptionFloatVtableRva60;
+  uintptr_t option = g_fovOption.load(std::memory_order_acquire);
+  if (option != 0 && fovOptionMatches(option, vptr)) {
+    return true;
+  }
+  option = findFovOption(base);
+  if (option == 0) {
+    g_fovOption.store(0, std::memory_order_release);
+    return false;
+  }
+  g_fovOption.store(option, std::memory_order_release);
+  return true;
+}
+
+// Caller holds g_stateMutex and g_fovOptionSaved is true.
+bool writeFovTargetLocked() {
+  const uintptr_t option = g_fovOption.load(std::memory_order_acquire);
+  if (option == 0) {
+    return false;
+  }
+  const float baseFov = g_fovOptionOriginals[2];
+  const double scale = std::clamp(
+      static_cast<double>(g_zoomLevel) / kZoomReferenceFov, 0.05, 4.0);
+  float target = static_cast<float>(static_cast<double>(baseFov) * scale);
+  if (!std::isfinite(target)) {
+    target = baseFov;
+  }
+  target = std::clamp(target, kFovArenaMin60, kFovArenaMax60);
+  const float values[2] = {target, target};
+  return safeWriteMem(option + kFovOptionValueOffset, values, sizeof(values));
+}
+
+bool setFovOptionZoomLocked(bool enable) {
+  if (!resolveFovOptionLocked()) {
+    return false;
+  }
+  const uintptr_t option = g_fovOption.load(std::memory_order_acquire);
+  if (enable) {
+    if (!g_fovOptionSaved) {
+      float fields[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+      if (!safeReadMem(option + kFovOptionMinOffset, fields, sizeof(fields)) ||
+          !std::isfinite(fields[2])) {
+        return false;
+      }
+      g_fovOptionOriginals[0] = kFovRangeMin60;
+      g_fovOptionOriginals[1] = kFovRangeMax60;
+      g_fovOptionOriginals[2] = fields[2];
+      g_fovOptionOriginals[3] = fields[3];
+      g_fovOptionSaved = true;
+      const float arena[2] = {kFovArenaMin60, kFovArenaMax60};
+      if (!safeWriteMem(option + kFovOptionMinOffset, arena, sizeof(arena))) {
+        g_fovOptionSaved = false;
+        return false;
+      }
+    }
+    return writeFovTargetLocked();
+  }
+  if (!g_fovOptionSaved) {
+    return true;
+  }
+  const bool restored = safeWriteMem(option + kFovOptionMinOffset, g_fovOptionOriginals,
+                                     sizeof(g_fovOptionOriginals));
+  g_fovOptionSaved = false;
+  return restored;
+}
 } // namespace
 
 extern "C" {
@@ -291,6 +546,34 @@ Java_org_levimc_launcher_core_mods_inbuilt_nativemod_ZoomMod_nativeInit(
   return JNI_TRUE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_org_levimc_launcher_core_mods_inbuilt_nativemod_ZoomMod_nativeInitOption60(
+    JNIEnv *env, jclass clazz) {
+  if (g_initialized.load(std::memory_order_acquire)) {
+    return JNI_TRUE;
+  }
+  std::lock_guard<std::mutex> lock(g_initMutex);
+  if (g_initialized.load(std::memory_order_acquire)) {
+    return JNI_TRUE;
+  }
+  const uintptr_t base = moduleBase("libminecraftpe.so");
+  if (!isOptionFloatProfile60(base)) {
+    LOGE("OptionFloat vtable/ctor did not match the 1.26.60 profile");
+    return JNI_FALSE;
+  }
+  const uintptr_t option = findFovOption(base);
+  if (option == 0) {
+    LOGI("gfx_field_of_view option not found yet");
+    return JNI_FALSE;
+  }
+  g_fovOption.store(option, std::memory_order_release);
+  g_option60.store(true, std::memory_order_release);
+  g_initialized.store(true, std::memory_order_release);
+  LOGI("Zoom ready (1.26.60 option profile, gfx_field_of_view 0x%llx)",
+       static_cast<unsigned long long>(option));
+  return JNI_TRUE;
+}
+
 JNIEXPORT void JNICALL
 Java_org_levimc_launcher_core_mods_inbuilt_nativemod_ZoomMod_nativeOnKeyDown(
     JNIEnv *env, jclass clazz) {
@@ -299,6 +582,14 @@ Java_org_levimc_launcher_core_mods_inbuilt_nativemod_ZoomMod_nativeOnKeyDown(
   std::lock_guard<std::mutex> lock(g_stateMutex);
   if (g_zoomKeyDown) return;
   g_zoomKeyDown = true;
+
+  if (g_option60.load(std::memory_order_acquire)) {
+    if (!setFovOptionZoomLocked(true)) {
+      g_zoomKeyDown = false;
+      LOGE("gfx_field_of_view option is not available");
+    }
+    return;
+  }
 
   if (g_degreesFovAbi.load(std::memory_order_acquire)) {
     const uint64_t targetScale = targetScaleQ32Locked();
@@ -329,6 +620,11 @@ Java_org_levimc_launcher_core_mods_inbuilt_nativemod_ZoomMod_nativeOnKeyUp(
   std::lock_guard<std::mutex> lock(g_stateMutex);
   if (!g_zoomKeyDown) return;
   g_zoomKeyDown = false;
+
+  if (g_option60.load(std::memory_order_acquire)) {
+    setFovOptionZoomLocked(false);
+    return;
+  }
 
   if (g_degreesFovAbi.load(std::memory_order_acquire)) {
     const int duration = (g_animated && g_transitionDuration > 0)
@@ -375,6 +671,13 @@ Java_org_levimc_launcher_core_mods_inbuilt_nativemod_ZoomMod_nativeOnScroll(
   const uint64_t previousFov = g_zoomLevel;
   g_zoomLevel = nextFov;
 
+  if (g_option60.load(std::memory_order_acquire)) {
+    if (g_fovOptionSaved) {
+      writeFovTargetLocked();
+    }
+    return;
+  }
+
   if (g_degreesFovAbi.load(std::memory_order_acquire)) {
     const uint64_t targetScale = targetScaleQ32Locked();
     if (g_animated && g_transitionDuration > 0) {
@@ -411,6 +714,9 @@ Java_org_levimc_launcher_core_mods_inbuilt_nativemod_ZoomMod_nativeSetZoomLevel(
   std::lock_guard<std::mutex> lock(g_stateMutex);
   const uint64_t requested = level > 0 ? static_cast<uint64_t>(level) : kDefaultFov;
   g_zoomLevel = std::clamp(requested, kMinFov, kMaxFov);
+  if (g_zoomKeyDown && g_option60.load(std::memory_order_acquire) && g_fovOptionSaved) {
+    writeFovTargetLocked();
+  }
   if (g_zoomKeyDown && g_degreesFovAbi.load(std::memory_order_acquire) &&
       !g_animated) {
     g_scaleValue = targetScaleQ32Locked();
